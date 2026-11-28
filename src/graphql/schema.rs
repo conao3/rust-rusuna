@@ -51,6 +51,7 @@ pub(super) fn directives<'a>(
                 "batch",
                 "filter",
                 "paginate",
+                "subscribe",
             ],
             _ => unreachable!(),
         };
@@ -902,7 +903,9 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
                 .split(['(', ':'])
                 .next()
                 .unwrap_or_default();
-            rest.fields.is_empty() || !rest.fields.contains_key(&(query.clone(), field.into()))
+            rest.fields
+                .get(&(query.clone(), field.into()))
+                .is_none_or(|field| field.subscribe)
         })
         .map(|line| format!("{line}\n"))
         .collect::<String>()
@@ -1117,18 +1120,20 @@ pub(super) fn for_role(
     let names: BTreeSet<_> = document.types.keys().cloned().collect();
     for (name, kind) in &mut document.types {
         if let TypeKind::Object(object) = kind {
-            if name == &document.query || name == "Subscription" {
+            let subscription = name == "Subscription";
+            let owner = if subscription { &document.query } else { name };
+            if name == &document.query || subscription {
                 object.fields.retain(|f| {
-                    (!rest.fields.is_empty()
-                        && name == &document.query
-                        && rest
-                            .fields
-                            .get(&(name.clone(), f.node.name.node.to_string()))
-                            .is_some_and(|field| field.serves(role)))
-                        || visible
-                            .roots
-                            .iter()
-                            .any(|r| r.field == f.node.name.node.as_str())
+                    if let Some(rest) = rest
+                        .fields
+                        .get(&(owner.clone(), f.node.name.node.to_string()))
+                    {
+                        return (!subscription || rest.subscribe) && rest.serves(role);
+                    }
+                    visible
+                        .roots
+                        .iter()
+                        .any(|r| r.field == f.node.name.node.as_str())
                         || document
                             .primary_roots
                             .get(f.node.name.node.as_str())
@@ -1142,7 +1147,7 @@ pub(super) fn for_role(
                         .contains_key(&(name.clone(), f.node.name.node.to_string())))
                     && rest
                         .fields
-                        .get(&(name.clone(), f.node.name.node.to_string()))
+                        .get(&(owner.clone(), f.node.name.node.to_string()))
                         .is_none_or(|field| {
                             field.serves(role) && rest.type_visible(named(&field.output), role)
                         })
@@ -1160,7 +1165,7 @@ pub(super) fn for_role(
             for field in &mut object.fields {
                 if let Some(spec) = rest
                     .fields
-                    .get(&(name.clone(), field.node.name.node.to_string()))
+                    .get(&(owner.clone(), field.node.name.node.to_string()))
                     && matches!(&spec.output.base, BaseType::Named(target) if rest.permission(target, role).is_some())
                 {
                     field.node.ty.node.nullable = true;

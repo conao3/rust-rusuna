@@ -402,7 +402,9 @@ impl Builder {
                             operation: Operation::Subscription,
                         };
                         has_subscription = true;
-                        subscription = subscription.field(subscription_field(&shared, &root));
+                        let field = rest_source::subscription_field(&shared, &root.definition)
+                            .unwrap_or_else(|| subscription_field(&shared, &root));
+                        subscription = subscription.field(field);
                     }
                 }
                 TypeKind::Object(object) if name == query_name || name == mutation_name => {

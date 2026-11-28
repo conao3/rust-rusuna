@@ -15,6 +15,13 @@ pub(super) fn retry_delay(headers: &HeaderMap, now: SystemTime) -> Option<Durati
         .map(|date| date.duration_since(now).unwrap_or_default())
 }
 
+pub(super) fn first_uri(field: &RestField, uri: &Uri) -> async_graphql::Result<Uri> {
+    match field.paginate.as_ref().map(|pagination| &pagination.mode) {
+        Some(RestPaginationMode::Offset { query, .. }) => with_query(uri, query, "0"),
+        _ => Ok(uri.clone()),
+    }
+}
+
 pub(super) async fn fetch(
     state: &RestRequest,
     source: &RestSource,
@@ -24,10 +31,7 @@ pub(super) async fn fetch(
     table: Option<TableCall>,
 ) -> async_graphql::Result<Option<RestValue<'static>>> {
     let RestPagination { mode, max_pages } = field.paginate.as_ref().unwrap();
-    let mut uri = match mode {
-        RestPaginationMode::Offset { query, .. } => with_query(&original, query, "0")?,
-        _ => original.clone(),
-    };
+    let mut uri = first_uri(field, &original)?;
     let mut items = Vec::new();
     for page in 1..=*max_pages {
         let response = cached_get(state, source, uri.clone(), headers, table.clone()).await;

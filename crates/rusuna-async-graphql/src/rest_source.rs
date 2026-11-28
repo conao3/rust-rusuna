@@ -1,15 +1,19 @@
 use super::*;
-use async_graphql::extensions::{NextResolve, ResolveInfo};
+use async_graphql::extensions::{NextResolve, NextSubscribe, ResolveInfo};
 use async_graphql::parser::types::{InputObjectType, OperationType};
 use async_graphql::{PathSegment, QueryPathNode};
 use async_graphql_value::Value as InputSyntax;
+use futures_util::{StreamExt, stream::BoxStream};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rusuna::{BodyTemplate, RestField, RestMethod, RestResponseField, Template, TemplatePart};
 use rusuna_http_client::http::{
     HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header::CONTENT_TYPE,
 };
 use rusuna_http_client::{Client, Limits, Uri};
-use std::sync::Mutex as SyncMutex;
+use std::sync::{
+    Mutex as SyncMutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, SystemTime};
 use std::{borrow::Cow, collections::HashMap};
 use tokio::sync::{OnceCell, Semaphore};
@@ -17,8 +21,10 @@ use tokio::sync::{OnceCell, Semaphore};
 mod filter;
 mod paginate;
 mod relation;
+mod subscription;
 mod table;
 
+pub(super) use subscription::field as subscription_field;
 pub(super) use table::prepare as prepare_table;
 
 const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
@@ -38,6 +44,8 @@ pub struct RestSource {
     permits: Arc<Semaphore>,
     retry: (usize, Duration),
     max_retry_delay: Duration,
+    poll_interval: Duration,
+    polls: subscription::Polls,
     expose_error_body: bool,
     client: Client,
 }
@@ -75,6 +83,8 @@ impl RestSource {
             permits: Arc::new(Semaphore::new(8)),
             retry: (0, Duration::ZERO),
             max_retry_delay: Duration::from_secs(60),
+            poll_interval: Duration::from_secs(1),
+            polls: subscription::Polls::default(),
             expose_error_body: false,
             client: Client::new(),
         })
@@ -143,6 +153,11 @@ impl RestSource {
 
     pub fn max_retry_delay(mut self, max_retry_delay: Duration) -> Self {
         self.max_retry_delay = max_retry_delay;
+        self
+    }
+
+    pub fn poll_interval(mut self, interval: Duration) -> Self {
+        self.poll_interval = interval;
         self
     }
 
@@ -470,7 +485,7 @@ fn is_json(headers: &HeaderMap) -> bool {
 
 type TableCall = ((String, String), Vec<Json>);
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Call {
     limits: Limits,
     retry: (usize, Duration),
@@ -553,9 +568,20 @@ async fn cached_get(
     table: Option<TableCall>,
 ) -> Arc<Upstream> {
     let key = Call::new(source, uri.clone(), headers, table);
-    let cached = state.calls.lock().await.entry(key).or_default().clone();
+    let calls = state.calls.lock().unwrap().clone();
+    get(&calls, key, source, &uri, headers).await
+}
+
+async fn get(
+    calls: &Mutex<Calls>,
+    key: Call,
+    source: &RestSource,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Arc<Upstream> {
+    let cached = calls.lock().await.entry(key).or_default().clone();
     cached
-        .get_or_init(async || Arc::new(source.request(Method::GET, &uri, headers, None).await))
+        .get_or_init(async || Arc::new(source.request(Method::GET, uri, headers, None).await))
         .await
         .clone()
 }
@@ -694,10 +720,12 @@ fn empty_value(ty: &Type) -> async_graphql::Result<Option<FieldValue<'static>>> 
 
 #[derive(Default)]
 struct RestRequest {
-    calls: Mutex<Calls>,
+    calls: SyncMutex<Arc<Mutex<Calls>>>,
     table: SyncMutex<table::Outcomes>,
     null_paths: SyncMutex<BTreeSet<String>>,
     provided_variables: BTreeSet<Name>,
+    subscribed: Arc<AtomicBool>,
+    errors: SyncMutex<Vec<ServerError>>,
 }
 
 impl RestRequest {
@@ -714,12 +742,39 @@ pub(super) struct RestExecution;
 
 impl ExtensionFactory for RestExecution {
     fn create(&self) -> Arc<dyn Extension> {
-        Arc::new(Self)
+        Arc::new(RestExtension::default())
     }
 }
 
+#[derive(Default)]
+struct RestExtension {
+    subscribed: Arc<AtomicBool>,
+}
+
 #[async_trait::async_trait]
-impl Extension for RestExecution {
+impl Extension for RestExtension {
+    fn subscribe<'s>(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        stream: BoxStream<'s, Response>,
+        next: NextSubscribe<'_>,
+    ) -> BoxStream<'s, Response> {
+        let subscribed = self.subscribed.clone();
+        let mut previous = None;
+        next.run(ctx, stream)
+            .filter(move |response| {
+                let subscribed = subscribed.load(Ordering::Relaxed);
+                let changed = !subscribed
+                    || !response.errors.is_empty()
+                    || previous.as_ref() != Some(&response.data);
+                if changed && subscribed {
+                    previous = Some(response.data.clone());
+                }
+                std::future::ready(changed)
+            })
+            .boxed()
+    }
+
     async fn prepare_request(
         &self,
         ctx: &ExtensionContext<'_>,
@@ -728,6 +783,7 @@ impl Extension for RestExecution {
     ) -> ServerResult<Request> {
         let state = RestRequest {
             provided_variables: request.variables.keys().cloned().collect(),
+            subscribed: self.subscribed.clone(),
             ..RestRequest::default()
         };
         next.run(ctx, request.data(state)).await
@@ -766,11 +822,13 @@ impl Extension for RestExecution {
         next: NextExecute<'_>,
     ) -> Response {
         let mut response = next.run(ctx, name).await;
-        if ctx
-            .data_opt::<RestRequest>()
-            .is_some_and(|state| state.is_null(""))
-        {
-            response.data = Value::Null;
+        if let Some(state) = ctx.data_opt::<RestRequest>() {
+            if state.is_null("") {
+                response.data = Value::Null;
+            }
+            if self.subscribed.load(Ordering::Relaxed) {
+                response.errors.append(&mut state.errors.lock().unwrap());
+            }
         }
         response
     }
@@ -1013,23 +1071,6 @@ impl RestRuntime {
         let source = &self.sources[&field.source];
         let session = session(&shared.role, ctx)?;
         let plan = filter::Plan::new(shared, ctx, field, session)?;
-        let omitted = |syntax: Option<&InputSyntax>| {
-            matches!(syntax, Some(InputSyntax::Variable(name)) if !state.provided_variables.contains(name)
-                && ctx.query_env.operation.node.variable_definitions.iter().any(|definition|
-                    &definition.node.name.node == name && definition.node.default_value.is_none()))
-        };
-        let argument_value = |argument: &InputValueDefinition| {
-            let name = argument.name.node.as_str();
-            let syntax = ctx.item.node.get_argument(name).map(|value| &value.node);
-            let supplied = if omitted(syntax) {
-                argument.default_value.as_ref().map(|value| &value.node)
-            } else {
-                ctx.args.get(name).map(|value| value.as_value())
-            };
-            supplied
-                .map(|value| self.argument(&argument.ty.node, value, syntax, &omitted, 0))
-                .transpose()
-        };
         let value = |name: &str| {
             if let Some(keys) = catalog.objects.get(owner) {
                 let column = &keys[name];
@@ -1052,7 +1093,9 @@ impl RestRuntime {
                 .iter()
                 .find(|arg| arg.node.name.node == name)
                 .unwrap();
-            Ok(argument_value(&argument.node)?.unwrap_or(Json::Null))
+            Ok(self
+                .argument_value(ctx, state, &argument.node)?
+                .unwrap_or(Json::Null))
         };
         let uri = source.uri(field, value, session, &[])?;
         let mut headers = source.headers(session, ctx.data_opt::<ClientHeaders>())?;
@@ -1078,9 +1121,11 @@ impl RestRuntime {
                             )
                     })
                     .filter_map(|argument| {
-                        argument_value(&argument.node).transpose().map(|value| {
-                            value.map(|value| (input_key(&argument.node).to_owned(), value))
-                        })
+                        self.argument_value(ctx, state, &argument.node)
+                            .transpose()
+                            .map(|value| {
+                                value.map(|value| (input_key(&argument.node).to_owned(), value))
+                            })
                     })
                     .collect::<Result<_, _>>()?,
             };
@@ -1207,6 +1252,28 @@ impl RestRuntime {
         let relations =
             relation::collect(shared, ctx, ty, &value.value, session, connection).await?;
         Ok(self.output(shared, ctx, state, ty, value, Arc::new(relations)))
+    }
+
+    fn argument_value(
+        &self,
+        ctx: &ResolverContext<'_>,
+        state: &RestRequest,
+        argument: &InputValueDefinition,
+    ) -> async_graphql::Result<Option<Json>> {
+        let omitted = |syntax: Option<&InputSyntax>| {
+            matches!(syntax, Some(InputSyntax::Variable(name)) if !state.provided_variables.contains(name)
+                && ctx.query_env.operation.node.variable_definitions.iter().any(|definition|
+                    &definition.node.name.node == name && definition.node.default_value.is_none()))
+        };
+        let name = argument.name.node.as_str();
+        let syntax = ctx.item.node.get_argument(name).map(|value| &value.node);
+        let value = (!omitted(syntax))
+            .then(|| ctx.args.get(name).map(|value| value.as_value()))
+            .flatten()
+            .or_else(|| argument.default_value.as_ref().map(|value| &value.node));
+        value
+            .map(|value| self.argument(&argument.ty.node, value, syntax, &omitted, 0))
+            .transpose()
     }
 
     fn argument(
@@ -1415,7 +1482,12 @@ fn report(ctx: &ResolverContext<'_>, error: async_graphql::Error, indices: &[usi
     error
         .path
         .extend(indices.iter().copied().map(PathSegment::Index));
-    ctx.add_error(error);
+    match ctx.data_opt::<RestRequest>() {
+        Some(state) if state.subscribed.load(Ordering::Relaxed) => {
+            state.errors.lock().unwrap().push(error);
+        }
+        _ => ctx.add_error(error),
+    }
 }
 
 fn remote_nulls(

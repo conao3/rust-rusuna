@@ -68,6 +68,7 @@ pub struct RestField {
     pub batch: Option<RestBatch>,
     pub paginate: Option<RestPagination>,
     pub filter: bool,
+    pub subscribe: bool,
     pub output: Type,
     pub aggregate: bool,
 }
@@ -353,6 +354,7 @@ fn definition(
     names: &BTreeSet<&str>,
     mutation: bool,
     table: bool,
+    query_root: bool,
 ) -> Result<RestField, Error> {
     let invalid = |message| error(d.name.pos, message);
     let method = match d.get_argument("method").map(|value| &value.node) {
@@ -512,6 +514,14 @@ fn definition(
         }
         _ => return Err(invalid("@rest filter must be a boolean")),
     };
+    let subscribe = match d.get_argument("subscribe").map(|value| &value.node) {
+        None | Some(ConstValue::Boolean(false)) => false,
+        Some(ConstValue::Boolean(true)) if query_root => true,
+        Some(ConstValue::Boolean(true)) => {
+            return Err(invalid("@rest subscribe applies to GET query roots"));
+        }
+        _ => return Err(invalid("@rest subscribe must be a boolean")),
+    };
     let paginate = d
         .get_argument("paginate")
         .map(|value| {
@@ -536,6 +546,7 @@ fn definition(
         batch,
         paginate,
         filter,
+        subscribe,
         output: field.ty.node.clone(),
         aggregate: false,
         roles: if d.get_argument("roles").is_some() {
@@ -839,6 +850,7 @@ pub(super) fn load(
                     if root { &args } else { &parent_names },
                     mutation,
                     table,
+                    owner == query,
                 )?;
                 if spec.filter {
                     if !objects_reached.contains(target) {
@@ -861,6 +873,7 @@ pub(super) fn load(
                             (owner.into(), aggregate_name),
                             RestField {
                                 aggregate: true,
+                                subscribe: false,
                                 ..spec.clone()
                             },
                         );
@@ -1173,6 +1186,11 @@ pub(super) fn reject_operation(
     } else {
         query
     };
+    let owner = if operation.ty == OperationType::Subscription {
+        "Subscription"
+    } else {
+        root
+    };
     let mut fragments = BTreeSet::new();
     let mut pending = vec![&operation.selection_set.node];
     while let Some(set) = pending.pop() {
@@ -1189,7 +1207,7 @@ pub(super) fn reject_operation(
                         .node
                         .type_condition
                         .as_ref()
-                        .is_none_or(|ty| ty.node.on.node == root)
+                        .is_none_or(|ty| ty.node.on.node == owner)
                     {
                         pending.push(&fragment.node.selection_set.node);
                     }
@@ -1198,7 +1216,7 @@ pub(super) fn reject_operation(
                     let name = &spread.node.fragment_name.node;
                     if fragments.insert(name)
                         && let Some(fragment) = document.fragments.get(name)
-                        && fragment.node.type_condition.node.on.node == root
+                        && fragment.node.type_condition.node.on.node == owner
                     {
                         pending.push(&fragment.node.selection_set.node);
                     }

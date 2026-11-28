@@ -135,6 +135,10 @@ fn the_loader_rejects_invalid_rest_definitions() {
         r#"type Query { info: String @rest(source: "api", path: "/a") } type Mutation { write: String @rest(source: "api", method: POST, path: "/b") @column(name: "other") }"#,
         r#"type Query { info: String @rest(source: "api", path: "/a") } type Mutation { write: String }"#,
         r#"type Query { rows: [Row!]! @list } type Row @table(name: "rows") { id: Int } type Mutation { insert_Row: String @rest(source: "api", method: POST, path: "/b") }"#,
+        r#"type Query { info: String @rest(source: "api", path: "/a", subscribe: 1) }"#,
+        r#"type Query { info: String @rest(source: "api", path: "/a") } type Mutation { write: String @rest(source: "api", method: POST, path: "/b", subscribe: true) }"#,
+        r#"type Query { info: Info @rest(source: "api", path: "/a") } type Info { detail: String @rest(source: "api", path: "/b", subscribe: true) }"#,
+        r#"type Query { rows: [Row!]! @list } type Row @table(name: "rows") { id: Int, ext: String @rest(source: "api", path: "/a", subscribe: true) }"#,
         r#"type Query { info: String! @rest(source: "api", path: "/a", not_found: null) }"#,
         r#"type Query { info(n: Int = "two"): String @rest(source: "api", path: "/a") }"#,
         r#"type Query { info: Row @rest(source: "api", path: "/a") } type Row @table(name: "rows") { id: Int }"#,
@@ -200,6 +204,35 @@ fn rest_permissions_expand_role_scoped_inputs_and_aggregates() {
         ),
         Err(Error::RestField {
             field: "items_aggregate".into()
+        })
+    );
+}
+
+#[test]
+fn rest_subscriptions_follow_query_visibility_and_require_the_http_runtime() {
+    let schema = Schema::from_sdl(
+        r#"
+        type Query {
+          live: Record! @rest(source: "api", path: "/records", subscribe: true, roles: ["user"])
+          once: Int @rest(source: "api", path: "/once", subscribe: false, roles: ["user", "guest"])
+        }
+        type Record @permission(role: "user", columns: ["id"], filter: {id: {_eq: 1}}) { id: Int }
+    "#,
+    )
+    .unwrap();
+    let user = schema.expanded_sdl("user").unwrap();
+    assert!(user.contains("type Subscription {\n  live: Record @rest("));
+    assert!(!user.contains("type Subscription {\n  live: Record!"));
+    assert!(!schema.expanded_sdl("guest").unwrap().contains("live:"));
+    assert_eq!(
+        schema.compile(
+            "subscription { ...Live } fragment Live on Subscription { live { id } }",
+            &json!({}),
+            None,
+            &Session::new("user"),
+        ),
+        Err(Error::RestField {
+            field: "live".into()
         })
     );
 }

@@ -970,6 +970,35 @@ an HTTP status or a reason. `not_found: null` maps HTTP 404 to null on nullable 
 A saved GraphQL operation served by `rusuna_axum::rest` returns HTTP 502 for a
 `rest-source-error`.
 
+### REST subscriptions
+
+Give a GET query field `subscribe: true` to expose the same field, arguments,
+and role permissions on the subscription root. For example:
+
+```graphql
+type Query {
+  invoices: [Invoice!]! @rest(source: "api", path: "/invoices", filter: true, subscribe: true)
+}
+
+type Invoice {
+  id: ID!
+  total: Float!
+}
+```
+
+```graphql
+subscription {
+  invoices(where: {total: {_gt: 0}}) { id total }
+}
+```
+
+The subscription sends the initial result and polls at `RestSource::poll_interval`
+(default 1 second). Subscriptions on the same source with matching URLs, headers,
+and arguments share the GET request. Each subscriber receives changes to its
+selected result after filtering and permissions. REST-to-REST fields and
+`@remote_relation` fields resolve on every poll. Selecting a REST-to-table
+relationship or a table-to-REST field fails at subscription startup.
+
 ## REST endpoints
 
 `rusuna_axum::rest` serves named GraphQL documents as REST routes, like Hasura's RESTified
@@ -1075,7 +1104,9 @@ let graphql = rusuna_async_graphql::Builder::new(schema.clone(), "user")
     .finish()?;
 ```
 
-A subscription root field has the name, arguments and selection of the query root field
+To poll a REST query field, see [REST subscriptions](#rest-subscriptions).
+
+A PostgreSQL subscription root field has the name, arguments and selection of the query root field
 of the same name (`<t>`, `<t>_aggregate`, `<t>_by_pk`). Subscribing sends the field's
 current result, then a new result whenever it changes, like a Hasura v2 live query. The
 statement is the one the query compiles to, so the role's read permissions (row
