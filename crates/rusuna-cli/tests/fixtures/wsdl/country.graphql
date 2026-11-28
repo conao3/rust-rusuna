@@ -1,0 +1,64 @@
+# SOAP 1.1 port CountryInfoServiceSoap: http://webservices.oorsprong.org/websamples.countryinfo/CountryInfoService.wso
+
+type Query {
+  list_of_continents_by_name: [tContinent]! @soap(source: "test", operation: "ListOfContinentsByName", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfContinentsByNameResult"], roles: ["anonymous"]) @xml(item: "tContinent")
+  list_of_continents_by_code: [tContinent]! @soap(source: "test", operation: "ListOfContinentsByCode", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfContinentsByCodeResult"], roles: ["anonymous"]) @xml(item: "tContinent")
+  list_of_currencies_by_name: [tCurrency]! @soap(source: "test", operation: "ListOfCurrenciesByName", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfCurrenciesByNameResult"], roles: ["anonymous"]) @xml(item: "tCurrency")
+  list_of_currencies_by_code: [tCurrency]! @soap(source: "test", operation: "ListOfCurrenciesByCode", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfCurrenciesByCodeResult"], roles: ["anonymous"]) @xml(item: "tCurrency")
+  list_of_country_names_by_code: [tCountryCodeAndName]! @soap(source: "test", operation: "ListOfCountryNamesByCode", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfCountryNamesByCodeResult"], roles: ["anonymous"]) @xml(item: "tCountryCodeAndName")
+  list_of_country_names_by_name: [tCountryCodeAndName]! @soap(source: "test", operation: "ListOfCountryNamesByName", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfCountryNamesByNameResult"], roles: ["anonymous"]) @xml(item: "tCountryCodeAndName")
+  list_of_country_names_grouped_by_continent: [tCountryCodeAndNameGroupedByContinent]! @soap(source: "test", operation: "ListOfCountryNamesGroupedByContinent", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfCountryNamesGroupedByContinentResult"], roles: ["anonymous"]) @xml(item: "tCountryCodeAndNameGroupedByContinent")
+  list_of_languages_by_name: [tLanguage]! @soap(source: "test", operation: "ListOfLanguagesByName", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfLanguagesByNameResult"], roles: ["anonymous"]) @xml(item: "tLanguage")
+  list_of_languages_by_code: [tLanguage]! @soap(source: "test", operation: "ListOfLanguagesByCode", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfLanguagesByCodeResult"], roles: ["anonymous"]) @xml(item: "tLanguage")
+}
+
+type Mutation {
+  currency_name(sCurrencyISOCode: String!): String! @soap(source: "test", operation: "CurrencyName", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["CurrencyNameResult"], roles: ["anonymous"])
+  country_name(sCountryISOCode: String!): String! @soap(source: "test", operation: "CountryName", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["CountryNameResult"], roles: ["anonymous"])
+  country_iso_code(sCountryName: String!): String! @soap(source: "test", operation: "CountryISOCode", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["CountryISOCodeResult"], roles: ["anonymous"])
+  capital_city(sCountryISOCode: String!): String! @soap(source: "test", operation: "CapitalCity", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["CapitalCityResult"], roles: ["anonymous"])
+  country_currency(sCountryISOCode: String!): tCurrency! @soap(source: "test", operation: "CountryCurrency", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["CountryCurrencyResult"], roles: ["anonymous"])
+  country_flag(sCountryISOCode: String!): String! @soap(source: "test", operation: "CountryFlag", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["CountryFlagResult"], roles: ["anonymous"])
+  country_int_phone_code(sCountryISOCode: String!): String! @soap(source: "test", operation: "CountryIntPhoneCode", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["CountryIntPhoneCodeResult"], roles: ["anonymous"])
+  full_country_info(sCountryISOCode: String!): tCountryInfo! @soap(source: "test", operation: "FullCountryInfo", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["FullCountryInfoResult"], roles: ["anonymous"])
+  full_country_info_all_countries: [tCountryInfo]! @soap(source: "test", operation: "FullCountryInfoAllCountries", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["FullCountryInfoAllCountriesResult"], roles: ["anonymous"]) @xml(item: "tCountryInfo")
+  countries_using_currency(sISOCurrencyCode: String!): [tCountryCodeAndName]! @soap(source: "test", operation: "CountriesUsingCurrency", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["CountriesUsingCurrencyResult"], roles: ["anonymous"]) @xml(item: "tCountryCodeAndName")
+  language_name(sISOCode: String!): String! @soap(source: "test", operation: "LanguageName", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["LanguageNameResult"], roles: ["anonymous"])
+  language_iso_code(sLanguageName: String!): String! @soap(source: "test", operation: "LanguageISOCode", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["LanguageISOCodeResult"], roles: ["anonymous"])
+}
+
+type tContinent {
+  sCode: String!
+  sName: String!
+}
+
+type tCurrency {
+  sISOCode: String!
+  sName: String!
+}
+
+type tCountryCodeAndName {
+  sISOCode: String!
+  sName: String!
+}
+
+type tCountryCodeAndNameGroupedByContinent {
+  Continent: tContinent!
+  CountryCodeAndNames: [tCountryCodeAndName]! @xml(item: "tCountryCodeAndName")
+}
+
+type tLanguage {
+  sISOCode: String!
+  sName: String!
+}
+
+type tCountryInfo {
+  sISOCode: String!
+  sName: String!
+  sCapitalCity: String!
+  sPhoneCode: String!
+  sContinentCode: String!
+  sCurrencyISOCode: String!
+  sCountryFlag: String!
+  Languages: [tLanguage]! @xml(item: "tLanguage")
+}

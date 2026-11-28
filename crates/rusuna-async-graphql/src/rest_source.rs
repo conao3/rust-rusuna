@@ -362,6 +362,7 @@ impl RestSource {
                         body
                     },
                 },
+                Ok(response) if soap && response.body.is_empty() => Upstream::Empty,
                 Ok(_) if soap => {
                     envelope.map_or(Upstream::Failed("unexpected-response"), Upstream::Soap)
                 }
@@ -1332,7 +1333,9 @@ impl RestRuntime {
                 Upstream::InvalidHeader => {
                     return Err(soap_source::invalid("invalid SOAP request header"));
                 }
-                Upstream::Empty | Upstream::Json { .. } => unreachable!(),
+                Upstream::Empty if soap.response_empty => Json::Null,
+                Upstream::Empty => return Err(soap_source::failure("unexpected-response")),
+                Upstream::Json { .. } => unreachable!(),
             };
             let mut value = RestValue::from(json);
             value.soap = true;

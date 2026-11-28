@@ -32,7 +32,7 @@ pub use graphql::rest::{
     RestPaginationMode, RestPermission, RestRelation, RestRemoteRelation, RestResponseField,
     Template, TemplatePart,
 };
-pub use graphql::soap::{SoapField, SoapNullWhen, XmlInput, XmlMapping};
+pub use graphql::soap::{SoapField, SoapNullWhen, XmlInput, XmlMapping, valid_xml_name};
 pub use graphql::{CompiledField, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH, RestRelationQuery};
 
 use compiler::model;

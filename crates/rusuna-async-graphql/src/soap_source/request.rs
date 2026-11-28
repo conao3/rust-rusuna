@@ -15,20 +15,29 @@ pub(super) fn body(
 ) -> async_graphql::Result<String> {
     let envelope = version.namespace();
     let operation = &field.operation;
-    let namespace = xml::escape(&field.namespace)?;
     let children_ns = if field.qualified {
         &field.namespace
     } else {
         ""
     };
     let mut writer = Writer {
-        body: format!(
-            "<soap:Envelope xmlns:soap=\"{envelope}\"><soap:Body><m:{operation} xmlns:m=\"{namespace}\""
-        ),
+        body: format!("<soap:Envelope xmlns:soap=\"{envelope}\"><soap:Body"),
         namespace: &field.namespace,
         catalog,
         prefix: 0,
     };
+    let prefix = (!field.namespace.is_empty()).then_some("m");
+    if !field.request_bare {
+        writer.body.push('>');
+    }
+    let tag = if field.request_bare {
+        "soap:Body".to_owned()
+    } else {
+        let (tag, _) = writer.qualified(operation, &field.namespace);
+        write!(writer.body, "<{tag}").unwrap();
+        tag
+    };
+    writer.declare(prefix, &field.namespace)?;
     if let Some(templates) = &field.body {
         writer.body.push('>');
         for (key, template) in templates {
@@ -52,7 +61,11 @@ pub(super) fn body(
         }
         writer.fields(&field.arguments, &values, children_ns)?;
     }
-    write!(writer.body, "</m:{operation}></soap:Body></soap:Envelope>").unwrap();
+    write!(writer.body, "</{tag}>").unwrap();
+    if !field.request_bare {
+        writer.body.push_str("</soap:Body>");
+    }
+    writer.body.push_str("</soap:Envelope>");
     Ok(writer.body)
 }
 
@@ -159,6 +172,15 @@ impl Writer<'_> {
         namespace: &str,
     ) -> async_graphql::Result<()> {
         let mapping = &input.mapping;
+        if mapping.any {
+            return if value.is_null() {
+                Ok(())
+            } else if let Json::Object(values) = value {
+                self.json_children(values, namespace, 0)
+            } else {
+                Err(invalid("an XML wildcard requires a JSON object"))
+            };
+        }
         let type_mapping = self.catalog.xml_type(super::named(&input.ty));
         let namespace = mapping
             .namespace
@@ -169,6 +191,11 @@ impl Writer<'_> {
             .item
             .as_deref()
             .or_else(|| type_mapping.and_then(|xml| xml.item.as_deref()));
+        let item_namespace = mapping
+            .item_namespace
+            .as_deref()
+            .or_else(|| type_mapping.and_then(|xml| xml.item_namespace.as_deref()))
+            .unwrap_or(namespace);
         let nillable = mapping.nillable || type_mapping.is_some_and(|xml| xml.nillable);
         let type_name = type_mapping.and_then(|xml| xml.xsi_type.as_ref());
         let xsi_type = mapping.xsi_type.as_ref().or(type_name);
@@ -177,8 +204,12 @@ impl Writer<'_> {
                 let tag = self.start(key, namespace)?;
                 self.schema_instance(false, mapping.xsi_type.as_ref())?;
                 self.body.push('>');
+                let item_nillable = mapping
+                    .item_nillable
+                    .or_else(|| type_mapping.and_then(|xml| xml.item_nillable))
+                    .unwrap_or(nillable);
                 for value in values {
-                    self.element(item, inner, value, namespace, nillable, type_name)?;
+                    self.element(item, inner, value, item_namespace, item_nillable, type_name)?;
                 }
                 write!(self.body, "</{tag}>").unwrap();
             }
@@ -199,6 +230,69 @@ impl Writer<'_> {
             }
             _ => self.element(key, &input.ty, value, namespace, nillable, xsi_type)?,
         }
+        Ok(())
+    }
+
+    fn json_children(
+        &mut self,
+        values: &serde_json::Map<String, Json>,
+        namespace: &str,
+        depth: usize,
+    ) -> async_graphql::Result<()> {
+        if depth >= 128 {
+            return Err(invalid("SOAP JSON input nesting exceeds 128 levels"));
+        }
+        for (name, value) in values
+            .iter()
+            .filter(|(key, _)| !key.starts_with('@') && *key != "#text")
+        {
+            if !rusuna::valid_xml_name(name) {
+                return Err(invalid("invalid element name in SOAP JSON input"));
+            }
+            let items = value
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+            for item in items {
+                let tag = self.start(name, namespace)?;
+                self.schema_instance(item.is_null(), None)?;
+                self.json_value(tag, item, namespace, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn json_value(
+        &mut self,
+        tag: String,
+        value: &Json,
+        namespace: &str,
+        depth: usize,
+    ) -> async_graphql::Result<()> {
+        match value {
+            Json::Object(values) => {
+                for (key, value) in values.iter().filter(|(key, _)| key.starts_with('@')) {
+                    let key = &key[1..];
+                    if !rusuna::valid_xml_name(key) || key == "xmlns" {
+                        return Err(invalid("invalid attribute name in SOAP JSON input"));
+                    }
+                    self.attribute(key, "", value)?;
+                }
+                self.body.push('>');
+                if let Some(text) = values.get("#text") {
+                    self.body.push_str(&scalar(text)?);
+                }
+                self.json_children(values, namespace, depth + 1)?;
+            }
+            Json::Null => {
+                self.body.push_str("/>");
+                return Ok(());
+            }
+            _ => {
+                self.body.push('>');
+                self.body.push_str(&scalar(value)?);
+            }
+        }
+        write!(self.body, "</{tag}>").unwrap();
         Ok(())
     }
 
@@ -226,6 +320,9 @@ impl Writer<'_> {
                 for value in values {
                     self.element(key, inner, value, namespace, nillable, xsi_type)?;
                 }
+            }
+            (BaseType::Named(name), Json::Object(_)) if name == "JSON" => {
+                return self.json_value(tag, value, namespace, 0);
             }
             (BaseType::Named(name), Json::Object(values)) => {
                 let fields = self

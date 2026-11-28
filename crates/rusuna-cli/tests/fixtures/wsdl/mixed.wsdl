@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:s="http://schemas.xmlsoap.org/wsdl/soap/"
+             xmlns:s12="http://schemas.xmlsoap.org/wsdl/soap12/" xmlns:m="urn:service" targetNamespace="urn:service">
+  <import namespace="urn:contract" location="contract.wsdl"/>
+  <service name="Example">
+    <port name="Example12" binding="m:Example12">
+      <s12:address location="https://example.test/soap12"/>
+    </port>
+    <port name="Example11" binding="m:Example11">
+      <s:address location="https://example.test/soap11"/>
+    </port>
+  </service>
+  <binding name="Example11" type="c:Operations" xmlns:c="urn:contract">
+    <s:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="CheckVat">
+      <s:operation soapAction="urn:check"/>
+      <input><s:body use="literal"/></input>
+      <output><s:body use="literal"/></output>
+    </operation>
+    <operation name="GetOther">
+      <s:operation soapAction="urn:other"/>
+      <input><s:body use="literal"/></input>
+      <output><s:body use="literal"/></output>
+    </operation>
+    <operation name="IssueInvoice">
+      <s:operation soapAction="urn:issue"/>
+      <input>
+        <s:body use="literal" parts="invoice extra"/>
+        <s:header use="literal" message="c:InvoiceIn" part="auth"/>
+      </input>
+      <output><s:body use="literal"/></output>
+    </operation>
+    <operation name="isPrime">
+      <input><s:body use="literal"/></input>
+      <output><s:body use="literal"/></output>
+    </operation>
+    <operation name="IsPrime">
+      <input><s:body use="literal"/></input>
+      <output><s:body use="literal"/></output>
+    </operation>
+    <operation name="checkVat">
+      <input><s:body use="literal"/></input>
+      <output><s:body use="literal"/></output>
+    </operation>
+    <operation name="SendAttachment">
+      <input>
+        <mime:multipartRelated xmlns:mime="http://schemas.xmlsoap.org/wsdl/mime/"/>
+      </input>
+    </operation>
+  </binding>
+  <binding name="Example12" type="c:Operations" xmlns:c="urn:contract">
+    <s12:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="CheckVat">
+      <s12:operation soapAction="urn:check12"/>
+      <input><s12:body use="literal"/></input>
+      <output><s12:body use="literal"/></output>
+    </operation>
+  </binding>
+</definitions>

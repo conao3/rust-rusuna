@@ -77,6 +77,20 @@ enum SchemaCommand {
         #[arg(long)]
         include_tag: Vec<String>,
     },
+    #[command(about = "Generate SOAP mapping SDL from a WSDL 1.1 document")]
+    ImportWsdl {
+        path: PathBuf,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        role: Vec<String>,
+        #[arg(long)]
+        query: Vec<String>,
+        #[arg(long)]
+        mutation: Vec<String>,
+        #[arg(long)]
+        port: Option<String>,
+    },
     #[command(about = "Expand mapping SDL into a GraphQL schema")]
     ExpandSdl {
         #[arg(long)]
@@ -131,6 +145,7 @@ enum Error {
     Schema(rusuna::Error),
     Events(rusuna_events::Error),
     OpenApi(String),
+    Wsdl(String),
 }
 
 impl fmt::Display for Error {
@@ -138,7 +153,7 @@ impl fmt::Display for Error {
         match self {
             Error::Schema(error) => error.fmt(f),
             Error::Events(error) => error.fmt(f),
-            Error::OpenApi(error) => f.write_str(error),
+            Error::OpenApi(error) | Error::Wsdl(error) => f.write_str(error),
         }
     }
 }
@@ -178,6 +193,19 @@ fn execute(command: Command) -> Result<Json, Error> {
         } => rusuna_cli::import_openapi(&path, &source, &role, &include_tag)
             .map(|sdl| json!({"Sdl": sdl}))
             .map_err(Error::OpenApi),
+        Command::Schema {
+            command:
+                SchemaCommand::ImportWsdl {
+                    path,
+                    source,
+                    role,
+                    query,
+                    mutation,
+                    port,
+                },
+        } => rusuna_cli::import_wsdl(&path, &source, &role, &query, &mutation, port.as_deref())
+            .map(|sdl| json!({"Sdl": sdl}))
+            .map_err(Error::Wsdl),
         Command::Schema {
             command: SchemaCommand::ExpandSdl { schema, role },
         } => Ok(json!({"Sdl": Schema::from_sdl(&schema)?.expanded_sdl(&role)?})),
@@ -248,6 +276,7 @@ fn main() -> ExitCode {
                 "events",
                 "expand-sdl",
                 "import-openapi",
+                "import-wsdl",
                 "compile-sql",
                 "generate-migration",
             ]
@@ -270,7 +299,7 @@ fn main() -> ExitCode {
     let format = if matches!(
         &cli.command,
         Command::Schema {
-            command: SchemaCommand::ImportOpenapi { .. }
+            command: SchemaCommand::ImportOpenapi { .. } | SchemaCommand::ImportWsdl { .. }
         }
     ) {
         Output::Text
@@ -293,7 +322,7 @@ fn main() -> ExitCode {
             if writeln!(io::stderr().lock(), "{}", json!({"Error": message})).is_err() {
                 return ExitCode::from(255);
             }
-            ExitCode::from(if matches!(error, Error::OpenApi(_)) {
+            ExitCode::from(if matches!(error, Error::OpenApi(_) | Error::Wsdl(_)) {
                 2
             } else {
                 254

@@ -729,7 +729,6 @@ pub(super) fn load(
                 .is_some_and(|t| matches!(t.node.kind, TypeKind::Enum(_)))
     };
     let input_type = |name: &str| scalars.contains(name) || inputs.contains_key(name);
-    let soap_input_type = |name: &str| name != "JSON" && input_type(name);
     let soap_scalar = |name: &str| name != "JSON" && scalar_output(name);
     let mut catalog = RestCatalog::default();
     let mut soap_inputs = Vec::new();
@@ -927,12 +926,8 @@ pub(super) fn load(
                         "a SOAP operation can use @column to name a response attribute",
                     ));
                 }
-                let args = validate_inputs(
-                    &f.node.arguments,
-                    &soap_input_type,
-                    &["column", "xml"],
-                    false,
-                )?;
+                let args =
+                    validate_inputs(&f.node.arguments, &input_type, &["column", "xml"], false)?;
                 let arguments = soap::input_members(
                     &f.node.arguments,
                     &soap_scalar,
@@ -1064,7 +1059,7 @@ pub(super) fn load(
             continue;
         };
         if let TypeKind::InputObject(input) = &t.node.kind {
-            validate_inputs(&input.fields, &soap_input_type, &["column", "xml"], false)?;
+            validate_inputs(&input.fields, &input_type, &["column", "xml"], false)?;
             let members = soap::input_members(&input.fields, &soap_scalar, true)?;
             soap_inputs.extend(members.iter().map(|member| named(&member.ty).to_owned()));
             catalog.xml_inputs.insert(name, members);

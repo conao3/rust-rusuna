@@ -39,7 +39,17 @@ pub(super) fn directives<'a>(
             ],
             "native_query" => &["sql", "arguments"],
             "function" => &["name", "schema", "arguments"],
-            "xml" => &["namespace", "attribute", "text", "item", "nillable", "type"],
+            "xml" => &[
+                "namespace",
+                "attribute",
+                "text",
+                "item",
+                "item_namespace",
+                "item_nillable",
+                "nillable",
+                "type",
+                "any",
+            ],
             "soap" => &[
                 "source",
                 "operation",
@@ -47,7 +57,11 @@ pub(super) fn directives<'a>(
                 "action",
                 "body",
                 "elements",
+                "request_bare",
                 "response",
+                "response_namespace",
+                "response_bare",
+                "response_empty",
                 "result",
                 "null_when",
                 "null_fault",
@@ -843,7 +857,7 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
             }
         }
         if fields.is_empty() {
-            if !root || !rest.fields.keys().any(|(owner, _)| owner == "Mutation") {
+            if !root {
                 return Err(error(t.pos, "object types require fields"));
             }
             defs.insert(name.clone(), format!("type {name}\n"));

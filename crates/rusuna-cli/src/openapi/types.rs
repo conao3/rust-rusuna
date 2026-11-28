@@ -1,14 +1,7 @@
-use super::{
-    Json, Map, column, mapped_name, properties, required, resolve, type_name, unique, valid_name,
-};
+use super::{Json, Map, properties, required, resolve};
+use crate::sdl::{Direction, column, mapped_name, reserved_names, type_name, unique, valid_name};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
-
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub(super) enum Direction {
-    Input,
-    Output,
-}
 
 pub(super) struct Types<'a> {
     document: &'a Json,
@@ -90,21 +83,7 @@ impl<'a> Types<'a> {
             components: properties(&document["components"]["schemas"])
                 .map(|(name, schema)| (std::ptr::from_ref(schema), name))
                 .collect(),
-            names: [
-                "Query",
-                "Mutation",
-                "Subscription",
-                "String",
-                "Int",
-                "Float",
-                "Boolean",
-                "ID",
-                "DateTime",
-                "JSON",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            names: reserved_names(),
             generated: HashMap::new(),
             definitions: Vec::new(),
             json: false,

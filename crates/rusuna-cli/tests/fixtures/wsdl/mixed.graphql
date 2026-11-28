@@ -1,0 +1,135 @@
+# SOAP 1.1 port Example11: https://example.test/soap11
+# Skipped SendAttachment: MIME attachments are unsupported
+
+type Query {
+  check_vat(payload: SharedInput!, payload_raw: SharedInput_2 @column(name: "payload-raw") @xml(namespace: ""), flags: Boolean = true, items: [SharedInput_2] @xml(item: "item", item_namespace: "", item_nillable: true), details: IncludedInput): Shared! @soap(source: "test", operation: "CheckVat", namespace: "urn:service", action: "urn:check", result: ["code-result"], roles: ["anonymous"])
+  get_other(Global: SharedInput_3 @xml(namespace: "urn:one"), open: JSON, any: JSON @xml(any: true)): String_2! @soap(source: "test", operation: "GetOther", namespace: "urn:service", action: "urn:other", roles: ["anonymous"])
+  is_prime: JSON @soap(source: "test", operation: "isPrime", namespace: "urn:service", request_bare: true, response_empty: true, roles: ["anonymous"])
+  is_prime_2: JSON @soap(source: "test", operation: "IsPrime", namespace: "urn:service", request_bare: true, response_empty: true, roles: ["anonymous"])
+  check_vat_2: JSON @soap(source: "test", operation: "checkVat", namespace: "urn:service", request_bare: true, response_empty: true, roles: ["anonymous"])
+}
+
+type Mutation {
+  issue_invoice(Invoice: SharedInput_5! @xml(namespace: "urn:two"), extra: String!): IssueInvoiceResponse! @soap(source: "test", operation: "IssueInvoice", namespace: "urn:service", action: "urn:issue", request_bare: true, response_bare: true, roles: ["anonymous"])
+}
+
+scalar JSON
+
+enum Status {
+  ACTIVE
+  PAUSED
+}
+
+input SharedInput_2 {
+  id: Int!
+  status: Status
+  note: String @xml(nillable: true)
+  next: SharedInput_2
+  active: Boolean = true @xml(attribute: true)
+  global_one: Int @column(name: "global-one") @xml(attribute: true, namespace: "urn:one")
+}
+
+input SharedInput {
+  id: Int! @xml(namespace: "")
+  status: Status @xml(namespace: "")
+  note: String @xml(namespace: "", nillable: true)
+  next: SharedInput_2 @xml(namespace: "")
+  active: Boolean = true @xml(attribute: true)
+  global_one: Int @column(name: "global-one") @xml(attribute: true, namespace: "urn:one")
+}
+
+input MoreInput {
+  flag: Boolean! @xml(namespace: "")
+}
+
+input IncludedInput {
+  child: MoreInput!
+}
+
+type Shared_2 {
+  id: Int!
+  status: Status
+  note: String
+  next: Shared_2
+  active: Boolean @xml(attribute: true)
+  global_one: Int @column(name: "global-one") @xml(attribute: true, namespace: "urn:one")
+}
+
+type Shared {
+  id: Int! @xml(namespace: "")
+  status: Status @xml(namespace: "")
+  note: String @xml(namespace: "")
+  next: Shared_2 @xml(namespace: "")
+  active: Boolean @xml(attribute: true)
+  global_one: Int @column(name: "global-one") @xml(attribute: true, namespace: "urn:one")
+  id_2: String! @column(name: "id") @xml(namespace: "urn:two")
+  grade: Status! @xml(namespace: "urn:two")
+}
+
+input SharedInput_3 {
+  id: Int! @xml(namespace: "")
+  status: Status @xml(namespace: "")
+  note: String @xml(namespace: "", nillable: true)
+  next: SharedInput_2 @xml(namespace: "")
+  active: Boolean = true @xml(attribute: true)
+  global_one: Int @column(name: "global-one") @xml(attribute: true, namespace: "urn:one")
+}
+
+type Display {
+  value: String! @xml(text: true)
+  lang: String! @xml(attribute: true, namespace: "urn:one")
+}
+
+type Shared_3 {
+  id: Int! @xml(namespace: "")
+  status: Status @xml(namespace: "")
+  note: String @xml(namespace: "")
+  next: Shared_2 @xml(namespace: "")
+  active: Boolean @xml(attribute: true)
+  global_one: Int @column(name: "global-one") @xml(attribute: true, namespace: "urn:one")
+}
+
+type Shared_4 {
+  id: Int! @xml(namespace: "")
+  status: Status @xml(namespace: "")
+  note: String @xml(namespace: "")
+  next: Shared_2 @xml(namespace: "")
+  active: Boolean @xml(attribute: true)
+  global_one: Int @column(name: "global-one") @xml(attribute: true, namespace: "urn:one")
+}
+
+type SharedInput_4 {
+  status: String
+  date: String
+}
+
+type Query_2 {
+  code_result: Shared! @column(name: "code-result")
+}
+
+type String_2 {
+  display_name: Display! @column(name: "display-name") @xml(namespace: "")
+  Global: Shared_3! @xml(namespace: "urn:one")
+  copy: Shared_4!
+  mapping: SharedInput_4!
+  root: Query_2!
+  items: [Shared_2]! @xml(item: "item", item_namespace: "")
+  raw: JSON
+  any: JSON @xml(any: true)
+}
+
+input SharedInput_5 {
+  id: Int! @xml(namespace: "")
+  status: Status @xml(namespace: "")
+  note: String @xml(namespace: "", nillable: true)
+  next: SharedInput_2 @xml(namespace: "")
+  active: Boolean = true @xml(attribute: true)
+  global_one: Int @column(name: "global-one") @xml(attribute: true, namespace: "urn:one")
+  id_2: String! @column(name: "id")
+  grade: Status!
+}
+
+type IssueInvoiceResponse {
+  ticket_id: String! @column(name: "ticket-id") @xml(namespace: "urn:two")
+  extra: String!
+}

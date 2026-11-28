@@ -1,0 +1,10 @@
+# SOAP 1.1 port CalculatorSoap: http://www.dneonline.com/calculator.asmx
+
+type Query
+
+type Mutation {
+  add(intA: Int!, intB: Int!): Int! @soap(source: "test", operation: "Add", namespace: "http://tempuri.org/", action: "http://tempuri.org/Add", result: ["AddResult"], roles: ["anonymous"])
+  subtract(intA: Int!, intB: Int!): Int! @soap(source: "test", operation: "Subtract", namespace: "http://tempuri.org/", action: "http://tempuri.org/Subtract", result: ["SubtractResult"], roles: ["anonymous"])
+  multiply(intA: Int!, intB: Int!): Int! @soap(source: "test", operation: "Multiply", namespace: "http://tempuri.org/", action: "http://tempuri.org/Multiply", result: ["MultiplyResult"], roles: ["anonymous"])
+  divide(intA: Int!, intB: Int!): Int! @soap(source: "test", operation: "Divide", namespace: "http://tempuri.org/", action: "http://tempuri.org/Divide", result: ["DivideResult"], roles: ["anonymous"])
+}

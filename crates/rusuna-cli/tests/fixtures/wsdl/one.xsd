@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<x:schema xmlns:x="http://www.w3.org/2001/XMLSchema" xmlns:a="urn:one" targetNamespace="urn:one"
+          elementFormDefault="unqualified" attributeFormDefault="qualified">
+  <x:simpleType name="Status">
+    <x:restriction base="x:string"><x:enumeration value="ACTIVE"/><x:enumeration value="PAUSED"/></x:restriction>
+  </x:simpleType>
+  <x:simpleType name="Awkward">
+    <x:restriction base="x:string"><x:enumeration value="OK"/><x:enumeration value="not ready"/></x:restriction>
+  </x:simpleType>
+  <x:attribute name="global-one" type="x:short"/>
+  <x:attributeGroup name="Flags">
+    <x:attribute name="active" type="x:boolean" form="unqualified" default="true"/>
+    <x:attribute ref="a:global-one"/>
+  </x:attributeGroup>
+  <x:group name="Fields">
+    <x:sequence>
+      <x:element name="id" type="x:int"/>
+      <x:choice>
+        <x:element name="status" type="a:Status" default="ACTIVE"/>
+        <x:element name="note" type="x:string" nillable="true"/>
+      </x:choice>
+    </x:sequence>
+  </x:group>
+  <x:complexType name="Shared">
+    <x:sequence>
+      <x:group ref="a:Fields"/>
+      <x:element name="next" type="a:Shared" minOccurs="0"/>
+    </x:sequence>
+    <x:attributeGroup ref="a:Flags"/>
+  </x:complexType>
+  <x:complexType name="Display">
+    <x:simpleContent>
+      <x:extension base="x:string">
+        <x:attribute name="lang" type="x:string" use="required"/>
+      </x:extension>
+    </x:simpleContent>
+  </x:complexType>
+  <x:complexType name="ArrayOfNode">
+    <x:sequence><x:element name="item" type="a:Shared" nillable="true" minOccurs="0" maxOccurs="unbounded"/></x:sequence>
+  </x:complexType>
+  <x:element name="Global" type="a:Shared"/>
+</x:schema>

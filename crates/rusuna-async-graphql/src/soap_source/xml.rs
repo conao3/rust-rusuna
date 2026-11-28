@@ -144,13 +144,7 @@ impl Element {
         if self.children.is_empty() && self.attributes.is_empty() {
             return Json::String(self.text.clone());
         }
-        let mut children = BTreeMap::<_, Vec<_>>::new();
-        for child in &self.children {
-            children
-                .entry(child.name.clone())
-                .or_default()
-                .push(child.json());
-        }
+        let children = Self::json_children(self.children.iter());
         Json::Object(
             self.attributes
                 .iter()
@@ -165,16 +159,29 @@ impl Element {
                         && !self.text.trim_matches([' ', '\t', '\n', '\r']).is_empty())
                     .then(|| ("#text".into(), Json::String(self.text.clone()))),
                 )
-                .chain(children.into_iter().map(|(name, mut values)| {
-                    let value = if values.len() == 1 {
-                        values.pop().unwrap()
-                    } else {
-                        Json::Array(values)
-                    };
-                    (name, value)
-                }))
+                .chain(children)
                 .collect(),
         )
+    }
+
+    fn json_children<'a>(
+        elems: impl IntoIterator<Item = &'a Self>,
+    ) -> impl Iterator<Item = (String, Json)> {
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for child in elems {
+            children
+                .entry(child.name.clone())
+                .or_default()
+                .push(child.json());
+        }
+        children.into_iter().map(|(name, mut values)| {
+            let value = if values.len() == 1 {
+                values.pop().unwrap()
+            } else {
+                Json::Array(values)
+            };
+            (name, value)
+        })
     }
 }
 
@@ -356,18 +363,24 @@ impl Envelope {
         if let Some(fault) = self.fault() {
             return self.fault_response(fault, field, expose);
         }
-        let response = self
-            .body
-            .child(&field.response, &field.namespace, ignore)
-            .ok_or_else(|| failure("unexpected-response"))?;
-        let children_ns = if field.qualified {
-            field.namespace.as_str()
+        if field.response_empty {
+            return Ok(Json::Null);
+        }
+        let response_ns = field
+            .response_namespace
+            .as_deref()
+            .unwrap_or(&field.namespace);
+        let response = if field.response_bare {
+            &self.body
         } else {
-            ""
+            self.body
+                .child(&field.response, response_ns, ignore)
+                .ok_or_else(|| failure("unexpected-response"))?
         };
+        let children_ns = if field.qualified { response_ns } else { "" };
         let projection = Projection { catalog, ignore };
-        let (namespace, item) = if field.response_attribute.is_some() {
-            (children_ns, None)
+        let (namespace, item, item_namespace) = if field.response_attribute.is_some() {
+            (children_ns, None, children_ns)
         } else {
             projection.mapping(output, mapping, children_ns)
         };
@@ -398,7 +411,7 @@ impl Envelope {
                 })
             }));
         }
-        Ok(projection.elements(&matches, output, namespace, item))
+        Ok(projection.elements(&matches, output, namespace, item, item_namespace))
     }
 }
 
@@ -413,7 +426,7 @@ impl<'a> Projection<'a> {
         ty: &Type,
         field: Option<&'a rusuna::XmlMapping>,
         namespace: &'a str,
-    ) -> (&'a str, Option<&'a str>) {
+    ) -> (&'a str, Option<&'a str>, &'a str) {
         let mapping = self.catalog.xml_type(named(ty));
         let namespace = field
             .and_then(|field| field.namespace.as_deref())
@@ -422,10 +435,21 @@ impl<'a> Projection<'a> {
         let item = field
             .and_then(|field| field.item.as_deref())
             .or_else(|| mapping.and_then(|mapping| mapping.item.as_deref()));
-        (namespace, item)
+        let item_namespace = field
+            .and_then(|field| field.item_namespace.as_deref())
+            .or_else(|| mapping.and_then(|mapping| mapping.item_namespace.as_deref()))
+            .unwrap_or(namespace);
+        (namespace, item, item_namespace)
     }
 
-    fn elements(&self, elems: &[&Element], ty: &Type, namespace: &str, item: Option<&str>) -> Json {
+    fn elements(
+        &self,
+        elems: &[&Element],
+        ty: &Type,
+        namespace: &str,
+        item: Option<&str>,
+        item_namespace: &str,
+    ) -> Json {
         match (&ty.base, item) {
             (BaseType::List(inner), Some(item)) => {
                 if elems.first().is_some_and(|wrapper| wrapper.nil) {
@@ -436,8 +460,8 @@ impl<'a> Projection<'a> {
                         .first()
                         .into_iter()
                         .flat_map(|wrapper| &wrapper.children)
-                        .filter(|child| child.matches(item, namespace, self.ignore))
-                        .map(|element| self.element(element, inner, namespace))
+                        .filter(|child| child.matches(item, item_namespace, self.ignore))
+                        .map(|element| self.element(element, inner, item_namespace))
                         .collect(),
                 )
             }
@@ -488,8 +512,26 @@ impl<'a> Projection<'a> {
                             Some(mapping) if mapping.text => {
                                 self.content(element, &column.ty, |element| Some(&element.text))
                             }
+                            Some(mapping) if mapping.any => Json::Object(
+                                Element::json_children(element.children.iter().filter(|child| {
+                                    !columns.iter().any(|(field, column)| {
+                                        let mapping = self
+                                            .catalog
+                                            .xml_field(&(name.to_string(), field.clone()));
+                                        if mapping
+                                            .is_some_and(|xml| xml.attribute || xml.text || xml.any)
+                                        {
+                                            return false;
+                                        }
+                                        let (namespace, _, _) =
+                                            self.mapping(&column.ty, mapping, namespace);
+                                        child.matches(&column.key, namespace, self.ignore)
+                                    })
+                                }))
+                                .collect(),
+                            ),
                             _ => {
-                                let (namespace, item) =
+                                let (namespace, item, item_namespace) =
                                     self.mapping(&column.ty, mapping, namespace);
                                 let children: Vec<_> = element
                                     .children
@@ -498,7 +540,13 @@ impl<'a> Projection<'a> {
                                         child.matches(&column.key, namespace, self.ignore)
                                     })
                                     .collect();
-                                self.elements(&children, &column.ty, namespace, item)
+                                self.elements(
+                                    &children,
+                                    &column.ty,
+                                    namespace,
+                                    item,
+                                    item_namespace,
+                                )
                             }
                         };
                         (field.clone(), value)

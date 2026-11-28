@@ -19,7 +19,14 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 heck = "0.5"
 percent-encoding = "2"
+quick-xml = "0.42"
 rusuna = { workspace = true }
 rusuna-events = { workspace = true }
 serde_json = { workspace = true }
 serde_norway = "0.9"
+
+[dev-dependencies]
+async-graphql = { workspace = true }
+axum = { workspace = true }
+rusuna-async-graphql = { workspace = true, default-features = false }
+tokio = { workspace = true }

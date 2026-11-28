@@ -99,6 +99,7 @@ fn all_help_levels_and_version_succeed() {
         vec!["schema", "help"],
         vec!["schema", "expand-sdl", "help"],
         vec!["schema", "import-openapi", "help"],
+        vec!["schema", "import-wsdl", "help"],
         vec!["query", "compile-sql", "help"],
         vec!["events", "help"],
         vec!["events", "generate-migration", "help"],

@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<w:definitions xmlns:w="http://schemas.xmlsoap.org/wsdl/" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+               xmlns:m="urn:service" xmlns:a="urn:one" xmlns:b="urn:two" xmlns:c="urn:contract"
+               targetNamespace="urn:contract">
+  <w:import namespace="urn:service" location="mixed.wsdl"/>
+  <w:types>
+    <xs:schema targetNamespace="urn:service" elementFormDefault="qualified">
+      <xs:import namespace="urn:one" schemaLocation="one.xsd"/>
+      <xs:import namespace="urn:two"/>
+      <xs:include schemaLocation="local.xsd"/>
+      <xs:element name="CheckVat">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="payload" type="a:Shared"/>
+            <xs:element name="payload-raw" type="a:Shared" form="unqualified" minOccurs="0"/>
+            <xs:element name="flags" type="xs:boolean" default="1" minOccurs="0"/>
+            <xs:element name="items" type="a:ArrayOfNode" minOccurs="0"/>
+            <xs:element name="details" type="m:Included" minOccurs="0"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="CheckVatResponse" type="m:Query"/>
+      <xs:complexType name="Query">
+        <xs:sequence>
+          <xs:element name="code-result" type="b:Shared"/>
+        </xs:sequence>
+      </xs:complexType>
+      <xs:element name="GetOther">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element ref="a:Global" minOccurs="0"/>
+            <xs:element name="open" type="xs:anyType" minOccurs="0"/>
+            <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="GetOtherResponse" type="m:String"/>
+      <xs:complexType name="String">
+        <xs:sequence>
+          <xs:element name="display-name" type="a:Display" form="unqualified"/>
+          <xs:element ref="a:Global"/>
+          <xs:element name="copy" type="a:Shared"/>
+          <xs:element name="mapping" type="m:SharedInput"/>
+          <xs:element name="root" type="m:Query"/>
+          <xs:element name="items" type="a:ArrayOfNode"/>
+          <xs:element name="raw" type="xs:anyType" minOccurs="0"/>
+          <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+        </xs:sequence>
+      </xs:complexType>
+      <xs:complexType name="SharedInput">
+        <xs:all>
+          <xs:element name="status" type="a:Awkward" minOccurs="0"/>
+          <xs:element name="date" type="xs:dateTime" minOccurs="0"/>
+        </xs:all>
+      </xs:complexType>
+      <xs:element name="extra" type="xs:long"/>
+      <xs:element name="auth" type="xs:string"/>
+      <xs:element name="empty"><xs:complexType/></xs:element>
+    </xs:schema>
+    <xs:schema targetNamespace="urn:two" elementFormDefault="qualified">
+      <xs:import namespace="urn:one"/>
+      <xs:complexType name="Shared">
+        <xs:complexContent>
+          <xs:extension base="a:Shared">
+            <xs:sequence>
+              <xs:element name="id" type="xs:string" form="qualified"/>
+              <xs:element name="grade" type="a:Status"/>
+            </xs:sequence>
+          </xs:extension>
+        </xs:complexContent>
+      </xs:complexType>
+      <xs:element name="Invoice" type="b:Shared"/>
+      <xs:element name="ticket-id" type="xs:unsignedInt"/>
+    </xs:schema>
+  </w:types>
+  <w:message name="CheckIn"><w:part name="check" element="m:CheckVat"/></w:message>
+  <w:message name="CheckOut"><w:part name="reply" element="m:CheckVatResponse"/></w:message>
+  <w:message name="OtherIn"><w:part name="request" element="m:GetOther"/></w:message>
+  <w:message name="OtherOut"><w:part name="reply" element="m:GetOtherResponse"/></w:message>
+  <w:message name="InvoiceIn">
+    <w:part name="auth" element="m:auth"/>
+    <w:part name="extra" element="m:extra"/>
+    <w:part name="invoice" element="b:Invoice"/>
+  </w:message>
+  <w:message name="InvoiceOut">
+    <w:part name="ticket" element="b:ticket-id"/>
+    <w:part name="extra" element="m:extra"/>
+  </w:message>
+  <w:message name="Empty"/>
+  <w:message name="EmptyElement"><w:part name="empty" element="m:empty"/></w:message>
+  <w:portType name="Operations">
+    <w:operation name="CheckVat"><w:input message="c:CheckIn"/><w:output message="c:CheckOut"/></w:operation>
+    <w:operation name="GetOther"><w:input message="c:OtherIn"/><w:output message="c:OtherOut"/></w:operation>
+    <w:operation name="IssueInvoice"><w:input message="c:InvoiceIn"/><w:output message="c:InvoiceOut"/></w:operation>
+    <w:operation name="isPrime"><w:input message="c:Empty"/><w:output message="c:Empty"/></w:operation>
+    <w:operation name="IsPrime"><w:input message="c:Empty"/><w:output message="c:EmptyElement"/></w:operation>
+    <w:operation name="checkVat"><w:input message="c:Empty"/><w:output message="c:Empty"/></w:operation>
+    <w:operation name="SendAttachment"><w:input message="c:InvoiceIn"/></w:operation>
+  </w:portType>
+</w:definitions>

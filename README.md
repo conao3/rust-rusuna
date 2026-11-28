@@ -1028,12 +1028,14 @@ Send this query to `http://127.0.0.1:3000/graphql`. The public endpoint uses HTT
 ```
 
 - `operation` and `namespace` name the XML operation. `action` sets the quoted SOAP 1.1 `SOAPAction` header or the SOAP 1.2 content type parameter. An empty action is the default.
+- `request_bare: true` writes arguments directly in the SOAP body. `response_bare: true` starts result projection at the body. `response_namespace` selects a response wrapper namespace, and `response_empty: true` maps a successful response to null.
 - Requests emit child elements in the declaration order of the arguments and input fields. `body` supplies an explicit order and element names. Its templates can reference field arguments, parent scalar fields on nested calls, and session variables. A body element whose entire template is one argument marker uses the argument's GraphQL type and XML mapping. Use `@column(name:)` to rename an argument or input field.
 - Lists write consecutive elements of the same name. `@xml(item: "entry")` writes a wrapper containing the named entries. An empty list with a wrapper writes an empty wrapper. Omitted values write no element. An explicit null writes an element with `xsi:nil="true"` when `@xml(nillable: true)` applies.
 - `@xml(namespace:)` on a field or its named type overrides the inherited element namespace. Child elements start with the operation namespace for `elements: QUALIFIED` and the empty namespace for `elements: UNQUALIFIED`. `@xml(attribute: true)` maps a scalar to an attribute, with the empty namespace by default. `@xml(text: true)` maps a scalar to its enclosing element's text.
 - `@xml(type: "{urn:models}Order")` writes an `xsi:type` attribute with a QName bound to `urn:models`. On a wrapped list, a field-level `type` applies to the wrapper and the named input type's `type` applies to the entries. Read the lexical QName from a response with `@column(name: "type") @xml(attribute: true, namespace: "http://www.w3.org/2001/XMLSchema-instance")`.
 - `response` defaults to `<operation>Response`. `result` follows a path within that element. Output fields use their GraphQL name or `@column(name:)` as the XML local name. Use `ignore_namespaces(true)` for services that vary application element namespaces.
 - Repeated elements decode to lists, including a single matching element or an empty list. `@xml(item:)` reads entries from a list wrapper. Use nullable fields to represent the alternatives in an XML Schema choice. `JSON` maps children to keys, repeated children to arrays, and attributes to keys prefixed with `@`. Non-whitespace text on an element with attributes appears under `#text`.
+- `@xml(item_namespace:)` overrides the namespace of items inside a list wrapper. `item_nillable` controls whether a null item is written as `xsi:nil`, independently of the wrapper. `@xml(any: true)` maps unmatched XML children to a JSON object. On input, keys are XML child names, arrays repeat child elements, `@name` names an attribute, and `#text` supplies element text.
 - `null_when: {path: [...], equals: "..."}` compares text below the result element. `null_fault: [...]` matches SOAP fault code or subcode local names. Both options apply to nullable fields.
 - Requests escape inserted values and reject characters outside XML 1.0. Responses support UTF-8, UTF-16, ISO-8859-1, and windows-1252. The decoder rejects DOCTYPE and limits element nesting to 128.
 - Faults use the `soap-fault` error code independently of HTTP status. `expose_error_body(true)` includes fault reason and detail. Transport, decoding, and response errors use `soap-source-error`.
@@ -1549,6 +1551,7 @@ Ctrl-C stops the server, then the worker after its deliveries in progress.
 
 ```sh
 nix run . -- schema import-openapi crates/rusuna-cli/tests/fixtures/openapi/petstore.yaml --source petstore --role reader
+nix run . -- schema import-wsdl crates/rusuna-cli/tests/fixtures/wsdl/country.wsdl --source countryinfo --role anonymous --query '*'
 nix run . -- schema expand-sdl --role admin --schema file://tests/fixtures/schema.graphql --output text
 nix run . -- query compile-sql --role admin --schema file://tests/fixtures/schema.graphql --query file://tests/fixtures/queries/a.graphql
 nix run . -- query compile-sql --role user --session '{"user_id":3}' --schema file://tests/fixtures/permissions.graphql --query '{ article { id } }'
@@ -1564,7 +1567,7 @@ JSON array of event triggers (default `[]`, the tables and the function only). G
 JSON keys are `Sdl`, `Sql` (the migration), or `Fields` containing `ResponseKey`, `Sql` and `Params`. Text
 expansion and the migration are raw text; query text is tab-separated and table output adds column names.
 Exit codes are 0 for success, 252 for command syntax or parameter errors, 254 for SDL or
-query errors, and 255 for other failures. Diagnostics go to stderr.
+query errors, 2 for import errors, and 255 for other failures. Diagnostics go to stderr.
 
 `schema import-openapi <path> --source <name>` reads an OpenAPI 3.0 or 3.1 document
 in JSON or YAML and prints raw mapping SDL. Use repeated `--role` flags to grant
@@ -1573,6 +1576,35 @@ operations with any of those tags. Configure a `RestSource` with the same name a
 the base URL when building the GraphQL schema. The SDL begins with a list of
 skipped operations and parameters when applicable. Import errors exit with code 2.
 The Petstore fixture comes from the [OpenAPI Initiative's Petstore example](https://github.com/OAI/OpenAPI-Specification/blob/main/_archive_/schemas/v3.0/pass/petstore.yaml).
+
+`schema import-wsdl <path> --source <name>` reads a WSDL 1.1 file and prints raw
+mapping SDL for its document/literal operations. Save any WSDL imports and XSD
+imports or includes at their local relative paths. XML is limited to 128 levels
+of nesting and DOCTYPE declarations are rejected. The header lists the selected
+port, SOAP version, endpoint, and any skipped operations. The importer prefers
+SOAP 1.1, falls back to SOAP 1.2, and accepts `--port <name>` to select a port.
+Use the header's endpoint and version to register a matching `SoapSource`.
+Repeat `--role` to grant access to roles in addition to `admin`. Import errors
+exit with code 2.
+
+Operation names beginning with `get`, `list`, `find`, `search`, `query`,
+`read`, `fetch`, `check`, `count`, `is`, `has`, `retrieve`, or `lookup`
+become queries when the prefix ends at a camel-case word boundary, a digit, a
+separator (`_`, `-`, or `.`), or the end of the name. Prefix matching ignores
+case.
+For example, `CheckVat` and `isPrime` become queries and `IssueInvoice`
+becomes a mutation. Use `--query '*'` to treat every operation as a query, or
+override individual operations with repeated `--query Name` or `--mutation Name`
+flags. Exact, case-sensitive names take priority over wildcards. Mutation takes
+priority when both flags match with equal specificity.
+
+The importer unfolds a wrapped request into arguments and a wrapped response
+with one element into its result. Bare operations expose the bound SOAP body
+parts, including when the binding also declares SOAP headers. Header handling
+requires separate SOAP support. The importer lists RPC and MIME operations in
+the skipped-operation header. XSD types
+are generated as needed for input and output, with distinct mappings when a type
+is used under different element namespaces.
 
 ## Schema and selection values
 

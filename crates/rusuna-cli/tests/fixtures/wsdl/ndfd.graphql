@@ -1,0 +1,15 @@
+# SOAP 1.1 port ndfdXMLPort: http://localhost/xml/SOAP_server/ndfdXMLserver.php
+# Skipped NDFDgen: RPC style is unsupported
+# Skipped NDFDgenLatLonList: RPC style is unsupported
+# Skipped LatLonListSubgrid: RPC style is unsupported
+# Skipped LatLonListLine: RPC style is unsupported
+# Skipped LatLonListZipCode: RPC style is unsupported
+# Skipped LatLonListCityNames: RPC style is unsupported
+# Skipped LatLonListSquare: RPC style is unsupported
+# Skipped CornerPoints: RPC style is unsupported
+# Skipped GmlLatLonList: RPC style is unsupported
+# Skipped GmlTimeSeries: RPC style is unsupported
+# Skipped NDFDgenByDay: RPC style is unsupported
+# Skipped NDFDgenByDayLatLonList: RPC style is unsupported
+
+type Query

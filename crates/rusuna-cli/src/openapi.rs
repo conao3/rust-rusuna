@@ -1,12 +1,15 @@
 mod types;
 
-use heck::{ToSnakeCase, ToUpperCamelCase};
+use crate::sdl::{
+    Direction, column, field_name, mapped_name, quote, roots, strings, type_name, unique,
+    valid_name, validate,
+};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
-use types::{Direction, Types, object_properties, schema_type};
+use types::{Types, object_properties, schema_type};
 
 const METHODS: [&str; 8] = [
     "get", "post", "put", "patch", "delete", "head", "options", "trace",
@@ -41,8 +44,7 @@ pub fn import_openapi(
         roles,
     }
     .render(tags)?;
-    rusuna::Schema::from_sdl(&sdl).map_err(|error| format!("invalid generated SDL: {error}"))?;
-    Ok(sdl)
+    validate(sdl)
 }
 
 fn check_references(value: &Json) -> Result<(), String> {
@@ -123,68 +125,6 @@ fn parameter_schema(parameter: &Json) -> &Json {
         .unwrap_or(&parameter["content"]["application/json"]["schema"])
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with("__")
-        && name.bytes().enumerate().all(|(index, byte)| {
-            byte == b'_' || byte.is_ascii_alphabetic() || index > 0 && byte.is_ascii_digit()
-        })
-}
-
-fn ascii_words(name: &str) -> String {
-    name.chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-        .collect()
-}
-
-fn graphql_name(mut name: String, fallback: &str) -> String {
-    if name.is_empty() {
-        return fallback.to_owned();
-    }
-    if name.starts_with(|ch: char| ch.is_ascii_digit()) {
-        name.insert(0, '_');
-    }
-    name
-}
-
-fn type_name(name: &str) -> String {
-    graphql_name(ascii_words(name).to_upper_camel_case(), "Value")
-}
-
-fn field_name(name: &str) -> String {
-    graphql_name(ascii_words(name).to_snake_case(), "field")
-}
-
-fn unique(names: &mut BTreeSet<String>, base: String) -> String {
-    if names.insert(base.clone()) {
-        return base;
-    }
-    (2..)
-        .map(|number| format!("{base}_{number}"))
-        .find(|name| names.insert(name.clone()))
-        .unwrap()
-}
-
-fn quote(text: &str) -> String {
-    serde_json::to_string(text).unwrap()
-}
-
-fn mapped_name(name: &str, names: &mut BTreeSet<String>) -> String {
-    if valid_name(name) {
-        name.to_owned()
-    } else {
-        unique(names, field_name(name))
-    }
-}
-
-fn column(name: &str, key: &str) -> String {
-    if name == key {
-        String::new()
-    } else {
-        format!(" @column(name: {})", quote(key))
-    }
-}
-
 fn marker(name: &str) -> String {
     format!("{{{{{name}}}}}")
 }
@@ -258,23 +198,7 @@ impl<'a> Importer<'a> {
                 }
             }
         }
-        let mut output = String::new();
-        for entry in self.skipped {
-            for line in entry.split(['\r', '\n']) {
-                writeln!(output, "# {line}").unwrap();
-            }
-        }
-        if !output.is_empty() {
-            output.push('\n');
-        }
-        if queries.is_empty() {
-            output.push_str("type Query\n");
-        } else {
-            write!(output, "type Query {{\n{queries}}}\n").unwrap();
-        }
-        if !mutations.is_empty() {
-            write!(output, "\ntype Mutation {{\n{mutations}}}\n").unwrap();
-        }
+        let mut output = roots(self.skipped, &queries, &mutations);
         self.types.render(&mut output);
         Ok(output)
     }
@@ -434,13 +358,8 @@ impl<'a> Importer<'a> {
             directive.push_str(", not_found: null");
         }
         if !self.roles.is_empty() {
-            let roles = self
-                .roles
-                .iter()
-                .map(|role| quote(role))
-                .collect::<Vec<_>>()
-                .join(", ");
-            write!(directive, ", roles: [{roles}]").unwrap();
+            let roles = strings(self.roles.iter().map(String::as_str));
+            write!(directive, ", roles: {roles}").unwrap();
         }
         let arguments = if arguments.is_empty() {
             String::new()

@@ -1906,13 +1906,18 @@ dependencies = [
 name = "rusuna-cli"
 version = "0.4.0"
 dependencies = [
+ "async-graphql",
+ "axum",
  "clap",
  "heck",
  "percent-encoding",
+ "quick-xml",
  "rusuna",
+ "rusuna-async-graphql",
  "rusuna-events",
  "serde_json",
  "serde_norway",
+ "tokio",
 ]
 
 [[package]]

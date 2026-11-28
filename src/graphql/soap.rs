@@ -13,7 +13,11 @@ pub struct SoapField {
     pub body: Option<Vec<(String, Template)>>,
     pub arguments: Vec<XmlInput>,
     pub qualified: bool,
+    pub request_bare: bool,
     pub response: String,
+    pub response_namespace: Option<String>,
+    pub response_bare: bool,
+    pub response_empty: bool,
     pub response_attribute: Option<String>,
     pub result: Vec<String>,
     pub null_when: Option<SoapNullWhen>,
@@ -31,7 +35,10 @@ pub struct XmlMapping {
     pub namespace: Option<String>,
     pub attribute: bool,
     pub text: bool,
+    pub any: bool,
     pub item: Option<String>,
+    pub item_namespace: Option<String>,
+    pub item_nillable: Option<bool>,
     pub nillable: bool,
     pub xsi_type: Option<(String, String)>,
 }
@@ -62,18 +69,24 @@ fn path(d: &ConstDirective, key: &str) -> Result<Vec<String>, Error> {
     }
 }
 
+fn optional_flag(d: &ConstDirective, key: &str) -> Result<Option<bool>, Error> {
+    match d.get_argument(key) {
+        None => Ok(None),
+        Some(value) => match value.node {
+            ConstValue::Boolean(flag) => Ok(Some(flag)),
+            _ => Err(error(
+                value.pos,
+                format!("@{} {key} must be a Boolean", d.name.node),
+            )),
+        },
+    }
+}
+
 pub(super) fn xml(
     d: &ConstDirective,
     ty: Option<&Type>,
     scalar: bool,
 ) -> Result<XmlMapping, Error> {
-    let flag = |key| match d.get_argument(key) {
-        None => Ok(false),
-        Some(value) => match value.node {
-            ConstValue::Boolean(flag) => Ok(flag),
-            _ => Err(error(value.pos, format!("@xml {key} must be a Boolean"))),
-        },
-    };
     let item = optional_string(d, "item")?;
     if let Some(name) = &item {
         check_name(name, d.name.pos)?;
@@ -82,9 +95,18 @@ pub(super) fn xml(
         }
     }
     let namespace = optional_string(d, "namespace")?;
-    let attribute = flag("attribute")?;
-    let text = flag("text")?;
-    let nillable = flag("nillable")?;
+    let item_namespace = optional_string(d, "item_namespace")?;
+    let item_nillable = optional_flag(d, "item_nillable")?;
+    if (item_namespace.is_some() || item_nillable.is_some()) && item.is_none() {
+        return Err(error(
+            d.name.pos,
+            "@xml item_namespace and item_nillable require item",
+        ));
+    }
+    let attribute = optional_flag(d, "attribute")?.unwrap_or_default();
+    let text = optional_flag(d, "text")?.unwrap_or_default();
+    let any = optional_flag(d, "any")?.unwrap_or_default();
+    let nillable = optional_flag(d, "nillable")?.unwrap_or_default();
     let xsi_type = optional_string(d, "type")?
         .map(|value| {
             let Some((uri, name)) = value.strip_prefix('{').and_then(|s| s.split_once('}')) else {
@@ -95,8 +117,19 @@ pub(super) fn xml(
             Ok((uri.to_owned(), name.to_owned()))
         })
         .transpose()?;
-    if let Some(ns) = &namespace {
-        check_namespace(ns, d.name.pos)?;
+    for uri in namespace.iter().chain(&item_namespace) {
+        check_namespace(uri, d.name.pos)?;
+    }
+    if any
+        && (attribute
+            || text
+            || namespace.is_some()
+            || nillable
+            || xsi_type.is_some()
+            || item.is_some()
+            || !ty.is_some_and(|ty| matches!(&ty.base, BaseType::Named(name) if name == "JSON")))
+    {
+        return Err(error(d.name.pos, "@xml any requires a JSON field"));
     }
     if attribute || text {
         if !scalar || !ty.is_some_and(|ty| matches!(ty.base, BaseType::Named(_))) {
@@ -117,7 +150,10 @@ pub(super) fn xml(
         namespace,
         attribute,
         text,
+        any,
         item,
+        item_namespace,
+        item_nillable,
         nillable,
         xsi_type,
     })
@@ -213,7 +249,8 @@ pub(super) fn definition(
 ) -> Result<(RestField, SoapField), Error> {
     let invalid = |message| error(d.name.pos, message);
     let operation = string(d, "operation")?;
-    let namespace = string(d, "namespace")?;
+    let namespace =
+        optional_string(d, "namespace")?.ok_or_else(|| invalid("@soap requires a namespace"))?;
     check_namespace(&namespace, d.name.pos)?;
     if namespace == "http://www.w3.org/XML/1998/namespace" {
         return Err(invalid(
@@ -222,7 +259,24 @@ pub(super) fn definition(
     }
     let response =
         optional_string(d, "response")?.unwrap_or_else(|| format!("{operation}Response"));
+    let response_namespace = optional_string(d, "response_namespace")?;
+    if let Some(uri) = &response_namespace {
+        check_namespace(uri, d.name.pos)?;
+    }
     let result = path(d, "result")?;
+    let request_bare = optional_flag(d, "request_bare")?.unwrap_or_default();
+    if request_bare
+        && arguments
+            .iter()
+            .any(|arg| arg.mapping.attribute || arg.mapping.text)
+    {
+        return Err(invalid("@soap request_bare requires element arguments"));
+    }
+    let response_bare = optional_flag(d, "response_bare")?.unwrap_or_default();
+    let response_empty = optional_flag(d, "response_empty")?.unwrap_or_default();
+    if response_empty && !field.ty.node.nullable {
+        return Err(invalid("@soap response_empty requires a nullable field"));
+    }
     for name in [&operation, &response].into_iter().chain(&result) {
         check_name(name, d.name.pos)?;
     }
@@ -352,7 +406,11 @@ pub(super) fn definition(
             body,
             arguments,
             qualified,
+            request_bare,
             response,
+            response_namespace,
+            response_bare,
+            response_empty,
             response_attribute: None,
             result,
             null_when,
@@ -361,7 +419,7 @@ pub(super) fn definition(
     ))
 }
 
-pub(super) fn check_name(name: &str, pos: Pos) -> Result<(), Error> {
+pub fn valid_xml_name(name: &str) -> bool {
     fn start(c: char) -> bool {
         matches!(c, 'A'..='Z' | 'a'..='z' | '_' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}'
             | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}'
@@ -370,9 +428,12 @@ pub(super) fn check_name(name: &str, pos: Pos) -> Result<(), Error> {
             | '\u{10000}'..='\u{EFFFF}')
     }
     let mut chars = name.chars();
-    if chars.next().is_some_and(start)
+    chars.next().is_some_and(start)
         && chars.all(|c| start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'))
-    {
+}
+
+pub(super) fn check_name(name: &str, pos: Pos) -> Result<(), Error> {
+    if valid_xml_name(name) {
         Ok(())
     } else {
         Err(error(pos, format!("invalid XML local name {name:?}")))

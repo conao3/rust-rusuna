@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:include schemaLocation="local-more.xsd"/>
+  <xs:complexType name="Included">
+    <xs:sequence>
+      <xs:element name="child" type="More" form="qualified"/>
+    </xs:sequence>
+  </xs:complexType>
+</xs:schema>

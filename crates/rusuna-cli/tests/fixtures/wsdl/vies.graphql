@@ -1,0 +1,34 @@
+# SOAP 1.1 port checkVatPort: https://ec.europa.eu/taxation_customs/vies/services/checkVatService
+
+type Query {
+  check_vat(countryCode: String!, vatNumber: String!): CheckVatResponse! @soap(source: "test", operation: "checkVat", namespace: "urn:ec.europa.eu:taxud:vies:services:checkVat:types", roles: ["anonymous"])
+  check_vat_approx(countryCode: String!, vatNumber: String!, traderName: String, traderCompanyType: String, traderStreet: String, traderPostcode: String, traderCity: String, requesterCountryCode: String, requesterVatNumber: String): CheckVatApproxResponse! @soap(source: "test", operation: "checkVatApprox", namespace: "urn:ec.europa.eu:taxud:vies:services:checkVat:types", roles: ["anonymous"])
+}
+
+type CheckVatResponse {
+  countryCode: String!
+  vatNumber: String!
+  requestDate: String!
+  valid: Boolean!
+  name: String
+  address: String
+}
+
+type CheckVatApproxResponse {
+  countryCode: String!
+  vatNumber: String!
+  requestDate: String!
+  valid: Boolean!
+  traderName: String
+  traderCompanyType: String
+  traderAddress: String
+  traderStreet: String
+  traderPostcode: String
+  traderCity: String
+  traderNameMatch: String
+  traderCompanyTypeMatch: String
+  traderStreetMatch: String
+  traderPostcodeMatch: String
+  traderCityMatch: String
+  requestIdentifier: String!
+}
