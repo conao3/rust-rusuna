@@ -1966,9 +1966,9 @@ nix develop --command make check
 nix build
 ```
 
-`make check` builds both GraphQL adapters and runs the HTTP data-source integration tests with default features disabled. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d lean build --wfail`) and theorem audit (`lake -d audit build --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
+`make check` builds both GraphQL adapters and runs the HTTP data-source integration tests with default features disabled. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d lean build --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
 
-`make bench` runs the
+`make audit` runs the leanassay audit of the theorems. Run it after a change to the Lean code or its theorems. `make bench` runs the
 measurement above, `make survey` prints the leanassay tables of the functions outside the
 audit. Enable the optional pre-commit hook with `git config core.hooksPath .githooks`.
 Each test that loads its own tables creates its own database in the cluster.

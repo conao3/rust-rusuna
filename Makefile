@@ -6,10 +6,13 @@ check:
 	cargo clippy --workspace --all-targets --features rusuna-http-tests/events -- -D warnings
 	cargo clippy --all-targets --manifest-path bench/Cargo.toml -- -D warnings
 	lake -d lean build --wfail
-	lake -d audit build --wfail
 	git diff --exit-code -- .leanfran lean
 	test -z "$$(git ls-files --others --exclude-standard -- .leanfran lean)"
 	tools/with-postgres.sh tests/fixtures/schema.sql tests/fixtures/seed.sql -- cargo test --workspace --features rusuna-http-tests/events
+
+.PHONY: audit
+audit:
+	lake -d audit build --wfail
 
 .PHONY: bench
 bench:

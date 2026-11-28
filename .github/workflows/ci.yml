@@ -7,10 +7,40 @@ permissions:
   contents: read
 jobs:
   check:
+    name: Check with and without PostgreSQL
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.0
-      - name: Check with and without PostgreSQL
-        run: nix develop --command make check
+      - uses: actions/cache/restore@v6.1.0
+        id: leanfran
+        with:
+          path: ${{ runner.temp }}/leanfran
+          key: leanfran-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+      - if: steps.leanfran.outputs.cache-hit == 'true'
+        run: tools/ci-leanfran-cache.sh restore "$RUNNER_TEMP/leanfran"
+      - if: steps.leanfran.outputs.cache-hit != 'true'
+        run: tools/ci-leanfran-cache.sh save "$RUNNER_TEMP/leanfran"
+      - if: steps.leanfran.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/leanfran
+          key: ${{ steps.leanfran.outputs.cache-primary-key }}
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: ${{ hashFiles('flake.lock') }}
+          workspaces: |
+            .
+            bench
+          cmd-format: nix develop --command {0}
+      - run: nix develop --command make check
+
+  package:
+    name: Nix package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.0
       - run: nix build

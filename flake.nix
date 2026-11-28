@@ -51,9 +51,12 @@
             version = "0.4.0";
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
-            nativeCheckInputs = [ pkgs.postgresql_17 ];
+            cargoBuildFlags = [
+              "-p"
+              "rusuna-cli"
+            ];
+            doCheck = false;
             LEANFRAN_OFFLINE = "1";
-            checkPhase = "bash tools/with-postgres.sh tests/fixtures/schema.sql tests/fixtures/seed.sql -- cargo test --workspace --features rusuna-http-tests/events";
             meta.mainProgram = "rusuna";
             meta.license = pkgs.lib.licenses.asl20;
           };

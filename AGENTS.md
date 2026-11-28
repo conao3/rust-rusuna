@@ -7,7 +7,7 @@ trailing spaces or alignment padding.
 
 Run `nix develop --command make check` and `nix build` before committing. Add new files
 to Git before using Nix. CI runs the same two commands on pushes to master and on pull
-requests. Keep action version tags in `.github/workflows/ci.yml`, update their commits
+requests, in parallel jobs. Keep action version tags in `.github/workflows/ci.yml`, update their commits
 with `gh actions-lock --no-interactive`, verify with `gh actions-lock --verify`, and
 commit the workflow and `actions.lock` together.
 
@@ -58,7 +58,8 @@ Release; don't push release tags by hand.
   (`[workspace.dependencies]`, `[workspace.package]`).
 - `lean/` and `.leanfran/cache/`: the extracted Lean and the generated Rust. A build in
   the dev shell rewrites them when the block changes; commit them with the source.
-- `audit/Audit/`: the leanassay audit `make check` runs. `audit/Survey/`: the tables of
+- `audit/Audit/`: the leanassay audit, run locally with `make audit` after a change to the
+  Lean code or its theorems. `audit/Survey/`: the tables of
   the functions outside the audit (`make survey`).
 - `tests/fixtures/`: the schema, a small data set, the GraphQL queries, the statements
   Hasura v2.51.6 generates for them (`hasura/`, from `POST /v1/graphql/explain`) and the
@@ -418,7 +419,7 @@ are also tested in autocommit mode without a caller rollback.
   Hasura statement, including statements that embed the captured session value directly.
 - `tests/graphql.rs` checks SDL positions, typed inputs, fragment and variable expansion,
   input bounds and the committed expanded SDL. `crates/rusuna-cli/tests/` checks CLI
-  output, help and exit codes. `make check` and the Nix package test the whole workspace.
+  output, help and exit codes. `make check` tests the whole workspace.
 - `tests/compile.rs` holds the expected statements, the parameters and their order, the
   rejected selections, the largest query on a small stack and compiling from several
   threads.

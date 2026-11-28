@@ -44,6 +44,12 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "json", "chrono"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [package]
 name = "rusuna"
 version.workspace = true
