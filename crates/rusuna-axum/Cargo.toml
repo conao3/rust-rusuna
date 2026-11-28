@@ -10,6 +10,9 @@ description = "An axum route that serves rusuna async-graphql schemas per role"
 keywords = ["graphql", "postgresql", "hasura", "axum"]
 categories = ["database", "web-programming::http-server"]
 
+[features]
+events = ["rusuna-async-graphql/events"]
+
 [dependencies]
 async-graphql = { workspace = true }
 async-graphql-axum = { workspace = true }

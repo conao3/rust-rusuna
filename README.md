@@ -1313,6 +1313,11 @@ headers of the `Webhook`; a 2xx status is a success. A name has one delivery. Th
 hyper 1 with rustls (the ring provider and the webpki root certificates), so it builds
 without OpenSSL or CMake.
 
+Enable the optional `events` feature of `rusuna-async-graphql` or `rusuna-axum`
+to create an event destination with `source.webhook("/events")?`. Pass the returned
+`Webhook` to `Events::webhook`. The path is appended to the source's base URL,
+and the webhook inherits only the fixed headers configured with `source.header`.
+
 `Event` has the event's `id`, `trigger`, `cause` (`Cause::Row { schema, table, op, old,
 new }`, `Cause::Cron { scheduled_at }` or `Cause::Scheduled { scheduled_at }`), `payload`,
 `created_at`, `attempt` (from 1) and `max_retries`. `Event::body()` is the JSON a webhook

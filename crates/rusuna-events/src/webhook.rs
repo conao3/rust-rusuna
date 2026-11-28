@@ -31,13 +31,17 @@ impl Webhook {
     }
 
     /// Adds a header to every request.
-    pub fn header(mut self, name: &str, value: &str) -> Result<Self, Error> {
+    pub fn header(self, name: &str, value: &str) -> Result<Self, Error> {
         let invalid = |e: String| Error::Definition(format!("invalid webhook header {name}: {e}"));
-        self.headers.push((
+        Ok(self.header_value(
             HeaderName::from_bytes(name.as_bytes()).map_err(|e| invalid(e.to_string()))?,
             HeaderValue::from_str(value).map_err(|e| invalid(e.to_string()))?,
-        ));
-        Ok(self)
+        ))
+    }
+
+    pub fn header_value(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.headers.push((name, value));
+        self
     }
 }
 

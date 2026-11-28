@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+events = ["rusuna-axum/events"]
+
 [dev-dependencies]
 async-graphql = { workspace = true }
 async-graphql-axum = { workspace = true }
@@ -14,6 +17,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 httpdate = "1.0"
 rusuna = { workspace = true }
 rusuna-async-graphql = { workspace = true }
+rusuna-events = { workspace = true }
 rusuna-axum = { workspace = true }
 rusuna-cli = { path = "../rusuna-cli" }
 rusuna-sqlx = { workspace = true }

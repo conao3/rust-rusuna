@@ -90,6 +90,26 @@ impl RestSource {
         })
     }
 
+    #[cfg(feature = "events")]
+    pub fn webhook(&self, path: &str) -> Result<rusuna_events::Webhook, Error> {
+        let invalid = || source_error(&self.name, "invalid webhook path");
+        if path.contains('#') {
+            return Err(invalid());
+        }
+        let url = format!(
+            "{}/{}",
+            self.url.to_string().trim_end_matches('/'),
+            path.trim_start_matches('/')
+        );
+        let webhook = rusuna_events::Webhook::new(&url).map_err(|_| invalid())?;
+        Ok(self
+            .fixed_headers
+            .iter()
+            .fold(webhook, |webhook, (name, value)| {
+                webhook.header_value(name.clone(), value.clone())
+            }))
+    }
+
     fn header_name(&self, name: &str) -> Result<HeaderName, Error> {
         HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| source_error(&self.name, "invalid header name"))
