@@ -39,7 +39,7 @@ pub(super) fn directives<'a>(
             ],
             "native_query" => &["sql", "arguments"],
             "function" => &["name", "schema", "arguments"],
-            "xml" => &["namespace", "item"],
+            "xml" => &["namespace", "attribute", "text", "item", "nillable", "type"],
             "soap" => &[
                 "source",
                 "operation",
@@ -372,23 +372,30 @@ fn render_type(keyword: &str, name: &str, fields: String) -> String {
     }
 }
 
-fn render_source_type(name: &str, fields: String, rest: &crate::RestCatalog) -> String {
+fn xml_type_name(name: &str, rest: &crate::RestCatalog) -> String {
     let mut declaration = name.to_owned();
     if let Some(xml) = rest.xml_type(name) {
         declaration.push_str(" @xml");
-        let arguments = [("namespace", &xml.namespace), ("item", &xml.item)]
-            .into_iter()
-            .filter_map(|(name, value)| {
-                value
-                    .as_ref()
-                    .map(|value| format!("{name}: {}", ConstValue::String(value.clone())))
-            })
-            .collect::<Vec<_>>();
+        let mut arguments = Vec::new();
+        for (name, value) in [("namespace", &xml.namespace), ("item", &xml.item)] {
+            if let Some(value) = value {
+                arguments.push(format!("{name}: {}", ConstValue::String(value.clone())));
+            }
+        }
+        if xml.nillable {
+            arguments.push("nillable: true".into());
+        }
+        if let Some((uri, name)) = &xml.xsi_type {
+            arguments.push(format!(
+                "type: {}",
+                ConstValue::String(format!("{{{uri}}}{name}"))
+            ));
+        }
         if !arguments.is_empty() {
             declaration.push_str(&format!("({})", arguments.join(", ")));
         }
     }
-    render_type("type", &declaration, fields)
+    declaration
 }
 
 pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
@@ -452,15 +459,12 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
                         json_scalar = true;
                         defs.insert(name, "scalar JSON\n".into());
                     }
-                    TypeKind::Enum(enumeration) if t.node.directives.is_empty() => {
-                        defs.insert(name.clone(), render_enum(&name, enumeration));
+                    TypeKind::Enum(_) => {
+                        defs.insert(name.clone(), String::new());
                         inputs.insert(name, t);
                     }
-                    TypeKind::InputObject(input) if t.node.directives.is_empty() => {
-                        defs.insert(
-                            name.clone(),
-                            render_type("input", &name, render_input_fields(input)),
-                        );
+                    TypeKind::InputObject(_) => {
+                        defs.insert(name.clone(), String::new());
                         inputs.insert(name, t);
                     }
                     TypeKind::Object(o) if o.implements.is_empty() => {
@@ -517,6 +521,17 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
         rest_scalars.insert("JSON".into());
     }
     let mut rest = rest::load(&query, &objects, &mapped_types, &rest_scalars, &inputs)?;
+    for (name, ty) in &inputs {
+        let declaration = xml_type_name(name, &rest);
+        let rendered = match &ty.node.kind {
+            TypeKind::Enum(enumeration) => render_enum(&declaration, enumeration),
+            TypeKind::InputObject(input) => {
+                render_type("input", &declaration, render_input_fields(input))
+            }
+            _ => unreachable!(),
+        };
+        defs.insert(name.clone(), rendered);
+    }
     if !defs.contains_key("DateTime") && rest::uses_date_time(&query, &objects, &inputs, &rest) {
         defs.insert("DateTime".into(), "scalar DateTime\n".into());
     }
@@ -550,8 +565,9 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
         if rest.objects.contains_key(name) {
             defs.insert(
                 name.clone(),
-                render_source_type(
-                    name,
+                render_type(
+                    "type",
+                    &xml_type_name(name, &rest),
                     o.fields
                         .iter()
                         .map(|f| {
@@ -571,7 +587,6 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
                             format!("  {field}{}: {ty}\n", args(&relation.target, []))
                         })
                         .collect(),
-                    &rest,
                 ),
             );
             continue;
@@ -1253,19 +1268,23 @@ pub(super) fn for_role(
                     rendered.push(format!("scalar {name}\n"));
                 }
             }
-            TypeKind::Enum(enumeration) => rendered.push(render_enum(name, enumeration)),
-            TypeKind::Object(object) => rendered.push(render_source_type(
-                name,
+            TypeKind::Enum(enumeration) => {
+                rendered.push(render_enum(&xml_type_name(name, rest), enumeration))
+            }
+            TypeKind::Object(object) => rendered.push(render_type(
+                "type",
+                &xml_type_name(name, rest),
                 object
                     .fields
                     .iter()
                     .map(|f| render_field(&f.node))
                     .collect(),
-                rest,
             )),
-            TypeKind::InputObject(input) => {
-                rendered.push(render_type("input", name, render_input_fields(input)))
-            }
+            TypeKind::InputObject(input) => rendered.push(render_type(
+                "input",
+                &xml_type_name(name, rest),
+                render_input_fields(input),
+            )),
             _ => unreachable!(),
         }
     }

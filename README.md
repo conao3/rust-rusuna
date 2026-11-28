@@ -1004,7 +1004,7 @@ relationship or a table-to-REST field fails at subscription startup.
 
 ## SOAP data sources
 
-Use `@soap` on query fields and on fields of SOAP response objects. Register each endpoint with `Builder::soap(SoapSource::new(name, url)?)`. SOAP and REST can use the same source name in one schema. Both adapters work with `--no-default-features`.
+Use `@soap` on query fields, mutation fields, and fields of SOAP response objects. Register each endpoint with `Builder::soap(SoapSource::new(name, url)?)`. SOAP and REST can use the same source name in one schema. Both adapters work with `--no-default-features`.
 
 The [CountryInfoService schema](crates/rusuna-axum/examples/countryinfo.graphql) shows both a query root and a nested operation. Run the example with SOAP 1.1 or pass `1.2` for SOAP 1.2.
 
@@ -1028,13 +1028,17 @@ Send this query to `http://127.0.0.1:3000/graphql`. The public endpoint uses HTT
 ```
 
 - `operation` and `namespace` name the XML operation. `action` sets the quoted SOAP 1.1 `SOAPAction` header or the SOAP 1.2 content type parameter. An empty action is the default.
-- The request sends child elements in the order written in `body` or, when omitted, in argument declaration order. Body templates can reference field arguments, parent scalar fields on nested calls, and session variables. `@column(name:)` renames an argument's element. Child elements inherit the operation namespace with `elements: QUALIFIED` or use the empty namespace with `elements: UNQUALIFIED`.
-- `response` defaults to `<operation>Response`. `result` follows a path within that element. Output fields use their GraphQL name or `@column(name:)` as the XML local name. `@xml(namespace:)` on a field or output object overrides the namespace. Use `ignore_namespaces(true)` for services that vary the application namespaces.
-- Repeated elements map to lists, including a single matching element or an empty list. `@xml(item:)` names the entries within a list wrapper. XML scalar values are decoded according to their SDL types. `JSON` maps child elements to keys, repeated children to arrays, and attributes to keys prefixed with `@`.
+- Requests emit child elements in the declaration order of the arguments and input fields. `body` supplies an explicit order and element names. Its templates can reference field arguments, parent scalar fields on nested calls, and session variables. A body element whose entire template is one argument marker uses the argument's GraphQL type and XML mapping. Use `@column(name:)` to rename an argument or input field.
+- Lists write consecutive elements of the same name. `@xml(item: "entry")` writes a wrapper containing the named entries. An empty list with a wrapper writes an empty wrapper. Omitted values write no element. An explicit null writes an element with `xsi:nil="true"` when `@xml(nillable: true)` applies.
+- `@xml(namespace:)` on a field or its named type overrides the inherited element namespace. Child elements start with the operation namespace for `elements: QUALIFIED` and the empty namespace for `elements: UNQUALIFIED`. `@xml(attribute: true)` maps a scalar to an attribute, with the empty namespace by default. `@xml(text: true)` maps a scalar to its enclosing element's text.
+- `@xml(type: "{urn:models}Order")` writes an `xsi:type` attribute with a QName bound to `urn:models`. On a wrapped list, a field-level `type` applies to the wrapper and the named input type's `type` applies to the entries. Read the lexical QName from a response with `@column(name: "type") @xml(attribute: true, namespace: "http://www.w3.org/2001/XMLSchema-instance")`.
+- `response` defaults to `<operation>Response`. `result` follows a path within that element. Output fields use their GraphQL name or `@column(name:)` as the XML local name. Use `ignore_namespaces(true)` for services that vary application element namespaces.
+- Repeated elements decode to lists, including a single matching element or an empty list. `@xml(item:)` reads entries from a list wrapper. Use nullable fields to represent the alternatives in an XML Schema choice. `JSON` maps children to keys, repeated children to arrays, and attributes to keys prefixed with `@`. Non-whitespace text on an element with attributes appears under `#text`.
 - `null_when: {path: [...], equals: "..."}` compares text below the result element. `null_fault: [...]` matches SOAP fault code or subcode local names. Both options apply to nullable fields.
 - Requests escape inserted values and reject characters outside XML 1.0. Responses support UTF-8, UTF-16, ISO-8859-1, and windows-1252. The decoder rejects DOCTYPE and limits element nesting to 128.
 - Faults use the `soap-fault` error code independently of HTTP status. `expose_error_body(true)` includes fault reason and detail. Transport, decoding, and response errors use `soap-source-error`.
-- SOAP queries send POST requests and share the REST retry rules for GET. Within a GraphQL request, calls with the same source, URL, headers, and body share the upstream response. `schema expand-sdl` preserves `@soap` and `@xml`, and `query compile-sql` reports `SoapField`.
+- SOAP queries send POST requests and share the REST retry rules for GET. Within a GraphQL request, queries with the same source, URL, headers, and body share an upstream response. Each mutation field sends a single POST in document order.
+- `schema expand-sdl` preserves `@soap` and `@xml`. `query compile-sql` reports `SoapField` for SOAP queries and mutations.
 
 ## REST endpoints
 

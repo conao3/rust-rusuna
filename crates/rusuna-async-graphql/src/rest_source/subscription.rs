@@ -182,7 +182,7 @@ fn subscribe<'a>(
             let name = argument.node.name.node.to_string();
             shared
                 .rest
-                .argument_value(&ctx, state, &argument.node)
+                .argument_value(&ctx, state, &argument.node, false)
                 .map(|value| value.map(|value| (name, value)))
                 .transpose()
         })

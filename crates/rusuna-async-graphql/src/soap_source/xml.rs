@@ -5,7 +5,7 @@ use quick_xml::{NsReader, Reader, XmlVersion};
 use rusuna_http_client::http::HeaderMap;
 use std::borrow::Cow;
 
-const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+pub(super) const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const MAX_DEPTH: usize = 128;
 
 fn xml_char(c: char) -> bool {
@@ -70,10 +70,16 @@ fn decode<'a>(data: &'a [u8], headers: &HeaderMap) -> Option<Cow<'a, str>> {
 struct Element {
     name: String,
     namespace: String,
-    attributes: Vec<(String, String)>,
+    attributes: Vec<Attribute>,
     nil: bool,
     children: Vec<Self>,
     text: String,
+}
+
+struct Attribute {
+    name: String,
+    namespace: String,
+    value: String,
 }
 
 impl Element {
@@ -100,15 +106,24 @@ impl Element {
             let ns = namespace(ns)?;
             let name = name.as_ref();
             element.nil |= ns == XSI && name == "nil" && matches!(value.trim(), "true" | "1");
-            element
-                .attributes
-                .push((format!("@{name}"), value.into_owned()));
+            element.attributes.push(Attribute {
+                name: name.to_owned(),
+                namespace: ns,
+                value: value.into_owned(),
+            });
         }
         Some(element)
     }
 
     fn matches(&self, name: &str, namespace: &str, ignore: bool) -> bool {
         self.name == name && (ignore || self.namespace == namespace)
+    }
+
+    fn attribute(&self, name: &str, namespace: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|attribute| attribute.name == name && attribute.namespace == namespace)
+            .map(|attribute| attribute.value.as_str())
     }
 
     fn child(&self, name: &str, namespace: &str, ignore: bool) -> Option<&Self> {
@@ -139,7 +154,17 @@ impl Element {
         Json::Object(
             self.attributes
                 .iter()
-                .map(|(name, value)| (name.clone(), Json::String(value.clone())))
+                .map(|attribute| {
+                    (
+                        format!("@{}", attribute.name),
+                        Json::String(attribute.value.clone()),
+                    )
+                })
+                .chain(
+                    (!self.attributes.is_empty()
+                        && !self.text.trim_matches([' ', '\t', '\n', '\r']).is_empty())
+                    .then(|| ("#text".into(), Json::String(self.text.clone()))),
+                )
                 .chain(children.into_iter().map(|(name, mut values)| {
                     let value = if values.len() == 1 {
                         values.pop().unwrap()
@@ -341,7 +366,11 @@ impl Envelope {
             ""
         };
         let projection = Projection { catalog, ignore };
-        let (namespace, item) = projection.mapping(output, mapping, children_ns);
+        let (namespace, item) = if field.response_attribute.is_some() {
+            (children_ns, None)
+        } else {
+            projection.mapping(output, mapping, children_ns)
+        };
         let matches: Vec<_> = if let Some((name, path)) = field.result.split_last() {
             response
                 .follow(path, children_ns, ignore)
@@ -358,6 +387,16 @@ impl Envelope {
                 .is_some_and(|value| !value.nil && value.text == rule.equals)
         {
             return Ok(Json::Null);
+        }
+        if let Some(attribute) = &field.response_attribute {
+            let namespace = mapping
+                .and_then(|mapping| mapping.namespace.as_deref())
+                .unwrap_or("");
+            return Ok(matches.first().map_or(Json::Null, |element| {
+                projection.content(element, output, |element| {
+                    element.attribute(attribute, namespace)
+                })
+            }));
         }
         Ok(projection.elements(&matches, output, namespace, item))
     }
@@ -437,48 +476,79 @@ impl<'a> Projection<'a> {
                     .iter()
                     .map(|(field, column)| {
                         let mapping = self.catalog.xml_field(&(name.to_string(), field.clone()));
-                        let (namespace, item) = self.mapping(&column.ty, mapping, namespace);
-                        let children: Vec<_> = element
-                            .children
-                            .iter()
-                            .filter(|child| child.matches(&column.key, namespace, self.ignore))
-                            .collect();
-                        (
-                            field.clone(),
-                            self.elements(&children, &column.ty, namespace, item),
-                        )
+                        let value = match mapping {
+                            Some(mapping) if mapping.attribute => {
+                                self.content(element, &column.ty, |element| {
+                                    element.attribute(
+                                        &column.key,
+                                        mapping.namespace.as_deref().unwrap_or(""),
+                                    )
+                                })
+                            }
+                            Some(mapping) if mapping.text => {
+                                self.content(element, &column.ty, |element| Some(&element.text))
+                            }
+                            _ => {
+                                let (namespace, item) =
+                                    self.mapping(&column.ty, mapping, namespace);
+                                let children: Vec<_> = element
+                                    .children
+                                    .iter()
+                                    .filter(|child| {
+                                        child.matches(&column.key, namespace, self.ignore)
+                                    })
+                                    .collect();
+                                self.elements(&children, &column.ty, namespace, item)
+                            }
+                        };
+                        (field.clone(), value)
                     })
                     .collect(),
             );
         }
-        let raw = &element.text;
-        let text = raw.trim();
         if name == "JSON" {
             return element.json();
         }
-        if matches!(name.as_str(), "Int" | "Float" | "Boolean" | "DateTime") && text.is_empty() {
+        scalar(name, &element.text)
+    }
+
+    fn content(
+        &self,
+        element: &Element,
+        ty: &Type,
+        read: impl FnOnce(&Element) -> Option<&str>,
+    ) -> Json {
+        if element.nil {
             return Json::Null;
         }
-        let invalid = || Json::Object(Default::default());
-        match name.as_str() {
-            "Int" => text
-                .parse::<i32>()
-                .map(Json::from)
-                .unwrap_or_else(|_| invalid()),
-            "Float" => text
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite())
-                .map_or_else(invalid, Json::from),
-            "Boolean" => match text {
-                "true" | "1" => Json::Bool(true),
-                "false" | "0" => Json::Bool(false),
-                _ => invalid(),
-            },
-            "DateTime" => chrono::DateTime::parse_from_rfc3339(text)
-                .map(|_| Json::String(text.into()))
-                .unwrap_or_else(|_| invalid()),
-            _ => Json::String(raw.clone()),
-        }
+        read(element).map_or(Json::Null, |raw| scalar(named(ty), raw))
+    }
+}
+
+fn scalar(name: &str, raw: &str) -> Json {
+    let text = raw.trim();
+    if matches!(name, "Int" | "Float" | "Boolean" | "DateTime") && text.is_empty() {
+        return Json::Null;
+    }
+    let invalid = || Json::Object(Default::default());
+    match name {
+        "Int" => text
+            .parse::<i32>()
+            .map(Json::from)
+            .unwrap_or_else(|_| invalid()),
+        "Float" => text
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map_or_else(invalid, Json::from),
+        "Boolean" => match text {
+            "true" | "1" => Json::Bool(true),
+            "false" | "0" => Json::Bool(false),
+            _ => invalid(),
+        },
+        "DateTime" => chrono::DateTime::parse_from_rfc3339(text)
+            .map(|_| Json::String(text.into()))
+            .unwrap_or_else(|_| invalid()),
+        _ => Json::String(raw.into()),
     }
 }

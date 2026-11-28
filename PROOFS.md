@@ -519,8 +519,10 @@ theorem resolveSelection_ok_iff (schema : Schema) (root : Selection) :
 ## Boundary
 
 REST and SOAP data sources are outside the Lean proofs. Rust handles their role visibility,
-template rendering, HTTP execution, and response validation. The SOAP adapter projects XML
-into SDL-typed JSON before the shared HTTP data-source runtime resolves GraphQL fields. Rust evaluates REST
+template rendering, HTTP execution, and response validation. The SOAP adapter serializes
+SDL-typed arguments to XML and projects response XML to JSON for the shared HTTP data-source
+runtime. The local SOAP integration tests cover XML serialization and projection, mutation
+order and dispatch, role visibility, and faults. Rust evaluates REST
 row permissions and row limits after response validation and controls the role's
 visible REST columns. The HTTP integration tests cover these permissions.
 For a REST-to-table

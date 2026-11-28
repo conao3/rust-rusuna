@@ -280,8 +280,14 @@ impl RestSource {
         headers: &HeaderMap,
         body: Option<Vec<u8>>,
     ) -> Upstream {
-        self.request_with(method, uri, headers, body.map(Bytes::from), false)
-            .await
+        self.request_with(
+            method,
+            uri,
+            headers,
+            body.map(Bytes::from),
+            RequestKind::Rest,
+        )
+        .await
     }
 
     async fn request_with(
@@ -290,10 +296,11 @@ impl RestSource {
         uri: &Uri,
         headers: &HeaderMap,
         body: Option<Bytes>,
-        soap: bool,
+        kind: RequestKind,
     ) -> Upstream {
         use rusuna_http_client::Error as HttpError;
-        let (times, delay) = if soap || method == Method::GET {
+        let soap = !matches!(kind, RequestKind::Rest);
+        let (times, delay) = if matches!(kind, RequestKind::SoapQuery) || method == Method::GET {
             self.retry
         } else {
             (0, Duration::ZERO)
@@ -375,6 +382,13 @@ impl RestSource {
             };
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum RequestKind {
+    Rest,
+    SoapQuery,
+    SoapMutation,
 }
 
 fn source_error(name: &str, message: &str) -> Error {
@@ -1040,8 +1054,13 @@ impl RestRuntime {
         }
         #[cfg(feature = "postgres")]
         let table = call.is_some_and(|call| call.table_columns.is_some());
-        let mutation = call.is_some_and(|call| call.method != RestMethod::Get)
-            && catalog.soap_field(&field_key).is_none();
+        let mutation = call.is_some_and(|call| {
+            if catalog.soap_field(&field_key).is_some() {
+                owner == shared.mutation
+            } else {
+                call.method != RestMethod::Get
+            }
+        });
         let shared = shared.clone();
         let owner = owner.to_string();
         let spec = Arc::new(definition.clone());
@@ -1205,16 +1224,19 @@ impl RestRuntime {
         let session = session(&shared.role, ctx)?;
         let plan = filter::Plan::new(shared, ctx, field, session)?;
         let soap = catalog.soap_field(&field_key);
-        let value = |name: &str| {
-            let argument = definition
+        let find_argument = |name: &str| {
+            definition
                 .arguments
                 .iter()
-                .find(|arg| arg.node.name.node == name);
+                .find(|arg| arg.node.name.node == name)
+        };
+        let value = |name: &str| {
+            let argument = find_argument(name);
             if soap.is_some()
                 && let Some(argument) = argument
             {
                 return Ok(self
-                    .argument_value(ctx, state, &argument.node)?
+                    .argument_value(ctx, state, &argument.node, true)?
                     .unwrap_or(Json::Null));
             }
             if let Some(column) = catalog.objects.get(owner).and_then(|keys| keys.get(name)) {
@@ -1241,29 +1263,57 @@ impl RestRuntime {
             }
             let argument = argument.unwrap();
             Ok(self
-                .argument_value(ctx, state, &argument.node)?
+                .argument_value(ctx, state, &argument.node, false)?
                 .unwrap_or(Json::Null))
         };
         if let Some(soap) = soap {
             let source = &self.soap_sources[&field.source];
             let transport = &source.transport;
             let mut headers = transport.headers(session, ctx.data_opt::<ClientHeaders>())?;
-            let body = source.request_body(&mut headers, soap, |template| {
-                Ok(render(template, value, session, Render::Xml)?
-                    .into_iter()
-                    .next())
-            })?;
+            let body = source.request_body(
+                &mut headers,
+                soap,
+                catalog,
+                |name| self.argument_value(ctx, state, &find_argument(name).unwrap().node, true),
+                |template| {
+                    Ok(render(template, value, session, Render::Xml)?
+                        .into_iter()
+                        .next())
+                },
+            )?;
             let uri = &transport.url;
-            let mut key = Call::new(transport, uri.clone(), &headers, None);
-            key.soap = Some((field.source.clone(), body.clone()));
-            let calls = state.calls.lock().unwrap().clone();
-            let response = cached_call(
-                &calls,
-                key,
-                transport.request_with(Method::POST, uri, &headers, Some(body), true),
-            )
-            .await;
-            let json = match response.as_ref() {
+            let uncached;
+            let cached;
+            let response = if owner == shared.mutation {
+                uncached = transport
+                    .request_with(
+                        Method::POST,
+                        uri,
+                        &headers,
+                        Some(body),
+                        RequestKind::SoapMutation,
+                    )
+                    .await;
+                &uncached
+            } else {
+                let mut key = Call::new(transport, uri.clone(), &headers, None);
+                key.soap = Some((field.source.clone(), body.clone()));
+                let calls = state.calls.lock().unwrap().clone();
+                cached = cached_call(
+                    &calls,
+                    key,
+                    transport.request_with(
+                        Method::POST,
+                        uri,
+                        &headers,
+                        Some(body),
+                        RequestKind::SoapQuery,
+                    ),
+                )
+                .await;
+                cached.as_ref()
+            };
+            let json = match response {
                 Upstream::Soap(envelope) => source.response(
                     envelope,
                     soap,
@@ -1315,7 +1365,7 @@ impl RestRuntime {
                             )
                     })
                     .filter_map(|argument| {
-                        self.argument_value(ctx, state, &argument.node)
+                        self.argument_value(ctx, state, &argument.node, false)
                             .transpose()
                             .map(|value| {
                                 value.map(|value| (input_key(&argument.node).to_owned(), value))
@@ -1449,6 +1499,7 @@ impl RestRuntime {
         ctx: &ResolverContext<'_>,
         state: &RestRequest,
         argument: &InputValueDefinition,
+        soap: bool,
     ) -> async_graphql::Result<Option<Json>> {
         let omitted = |syntax: Option<&InputSyntax>| {
             matches!(syntax, Some(InputSyntax::Variable(name)) if !state.provided_variables.contains(name)
@@ -1462,7 +1513,7 @@ impl RestRuntime {
             .flatten()
             .or_else(|| argument.default_value.as_ref().map(|value| &value.node));
         value
-            .map(|value| self.argument(&argument.ty.node, value, syntax, &omitted, 0))
+            .map(|value| self.argument(&argument.ty.node, value, syntax, &omitted, soap, 0))
             .transpose()
     }
 
@@ -1472,6 +1523,7 @@ impl RestRuntime {
         value: &Value,
         syntax: Option<&InputSyntax>,
         omitted: &impl Fn(Option<&InputSyntax>) -> bool,
+        soap: bool,
         depth: usize,
     ) -> Result<Json, async_graphql::Error> {
         if depth > rusuna::MAX_DOCUMENT_DEPTH {
@@ -1494,7 +1546,7 @@ impl RestRuntime {
                         syntax if index == 0 => syntax,
                         _ => None,
                     };
-                    self.argument(inner, value, item, omitted, depth + 1)
+                    self.argument(inner, value, item, omitted, soap, depth + 1)
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .map(Json::Array);
@@ -1516,8 +1568,13 @@ impl RestRuntime {
                     let value = provided
                         .or_else(|| field.default_value.as_ref().map(|default| &default.node));
                     value.map(|value| {
-                        self.argument(&field.ty.node, value, syntax, omitted, depth + 1)
-                            .map(|value| (input_key(field).to_owned(), value))
+                        let key = if soap {
+                            name.as_str()
+                        } else {
+                            input_key(field)
+                        };
+                        self.argument(&field.ty.node, value, syntax, omitted, soap, depth + 1)
+                            .map(|value| (key.to_owned(), value))
                     })
                 })
                 .collect::<Result<serde_json::Map<_, _>, _>>()

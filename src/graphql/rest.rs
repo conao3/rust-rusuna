@@ -1,5 +1,5 @@
 use super::schema::{directives, string, strings};
-use super::soap::{self, SoapField, XmlMapping};
+use super::soap::{self, SoapField, XmlInput, XmlMapping};
 use super::*;
 use crate::{Filter, Operand};
 use async_graphql_parser::Positioned;
@@ -21,6 +21,7 @@ pub struct RestCatalog {
     soap_fields: BTreeMap<(String, String), SoapField>,
     xml_fields: BTreeMap<(String, String), XmlMapping>,
     xml_types: BTreeMap<String, XmlMapping>,
+    xml_inputs: BTreeMap<String, Vec<XmlInput>>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +109,10 @@ impl RestCatalog {
 
     pub fn xml_type(&self, name: &str) -> Option<&XmlMapping> {
         self.xml_types.get(name)
+    }
+
+    pub fn xml_input(&self, name: &str) -> Option<&[XmlInput]> {
+        self.xml_inputs.get(name).map(Vec::as_slice)
     }
 
     pub fn type_visible(&self, name: &str, role: &str) -> bool {
@@ -653,8 +658,11 @@ pub(super) fn load(
     if let Some(mutation) = mutation {
         directives(&mutation.node.directives, &[])?;
         for field in fields(&mutation.node) {
-            if !has_rest(&field.node) {
-                return Err(error(field.pos, "declared mutation fields require @rest"));
+            if !has_source(&field.node) {
+                return Err(error(
+                    field.pos,
+                    "declared mutation fields require @rest or @soap",
+                ));
             }
         }
     }
@@ -699,6 +707,7 @@ pub(super) fn load(
     }
     let mut pending: Vec<_> = fields(&objects[query].node)
         .iter()
+        .chain(mutation.into_iter().flat_map(|ty| fields(&ty.node)))
         .filter(|f| soap::has_soap(&f.node))
         .map(|f| named(&f.node.ty.node))
         .collect();
@@ -720,7 +729,11 @@ pub(super) fn load(
                 .is_some_and(|t| matches!(t.node.kind, TypeKind::Enum(_)))
     };
     let input_type = |name: &str| scalars.contains(name) || inputs.contains_key(name);
+    let soap_input_type = |name: &str| name != "JSON" && input_type(name);
+    let soap_scalar = |name: &str| name != "JSON" && scalar_output(name);
     let mut catalog = RestCatalog::default();
+    let mut soap_inputs = Vec::new();
+    let mut rest_inputs = Vec::new();
     for owner in std::iter::once(query)
         .chain(mutation.map(|_| "Mutation"))
         .chain(objects_reached.iter().copied())
@@ -737,7 +750,7 @@ pub(super) fn load(
                     directives(std::slice::from_ref(directive), &["xml"])?;
                     if catalog
                         .xml_types
-                        .insert(owner.into(), soap::xml(&directive.node)?)
+                        .insert(owner.into(), soap::xml(&directive.node, None, false)?)
                         .is_some()
                     {
                         return Err(error(directive.pos, "repeated @xml directive"));
@@ -758,6 +771,7 @@ pub(super) fn load(
             }
         }
         let mut keys = BTreeMap::new();
+        let mut text = false;
         let mut seen = BTreeSet::new();
         let parent_names: BTreeSet<_> = fields
             .iter()
@@ -788,9 +802,9 @@ pub(super) fn load(
             let target = named(&f.node.ty.node);
             let d = directives(
                 &f.node.directives,
-                if owner == query {
-                    &["rest", "soap", "xml"]
-                } else if root || table {
+                if root {
+                    &["rest", "soap", "xml", "column"]
+                } else if table {
                     &["rest"]
                 } else if soap_objects.contains(owner) {
                     &["soap", "column", "xml"]
@@ -809,10 +823,7 @@ pub(super) fn load(
                 if root && !d.contains_key("soap") {
                     return Err(error(f.pos, "@xml applies to SOAP output fields"));
                 }
-                let mapping = soap::xml(directive)?;
-                if mapping.item.is_some() && !matches!(f.node.ty.node.base, BaseType::List(_)) {
-                    return Err(error(f.pos, "@xml item requires a list field"));
-                }
+                let mapping = soap::xml(directive, Some(&f.node.ty.node), scalar_output(target))?;
                 catalog
                     .xml_fields
                     .insert((owner.into(), name.into()), mapping);
@@ -908,34 +919,50 @@ pub(super) fn load(
                     .or_default()
                     .insert(name.into(), response);
             } else if let Some(directive) = d.get("soap") {
-                if d.contains_key("rest") || d.contains_key("column") {
+                let key = (owner.into(), name.into());
+                let attribute = catalog.xml_field(&key).filter(|mapping| mapping.attribute);
+                if d.contains_key("rest") || (d.contains_key("column") && attribute.is_none()) {
                     return Err(error(
                         f.pos,
-                        "@soap, @rest and @column apply to different fields",
+                        "a SOAP operation can use @column to name a response attribute",
                     ));
                 }
-                let args = validate_inputs(&f.node.arguments, &input_type, true)?;
-                if f.node.arguments.iter().any(|arg| {
-                    !matches!(arg.node.ty.node.base, BaseType::Named(_))
-                        || !scalars.contains(named(&arg.node.ty.node))
-                        || named(&arg.node.ty.node) == "JSON"
-                }) {
-                    return Err(error(f.pos, "@soap arguments require scalar input types"));
-                }
+                let args = validate_inputs(
+                    &f.node.arguments,
+                    &soap_input_type,
+                    &["column", "xml"],
+                    false,
+                )?;
+                let arguments = soap::input_members(
+                    &f.node.arguments,
+                    &soap_scalar,
+                    directive.get_argument("body").is_none(),
+                )?;
+                soap_inputs.extend(arguments.iter().map(|arg| named(&arg.ty).to_owned()));
                 let names = if root {
                     args
                 } else {
                     args.union(&parent_names).copied().collect()
                 };
-                let (field, soap) = soap::definition(directive, &f.node, &names)?;
-                let key = (owner.into(), name.into());
-                catalog.soap_fields.insert(key.clone(), soap);
+                let (field, mut spec) =
+                    soap::definition(directive, &f.node, &names, arguments, &soap_scalar)?;
+                if let Some(mapping) = attribute {
+                    let name = d
+                        .get("column")
+                        .map_or_else(|| Ok(name.to_owned()), |d| string(d, "name"))?;
+                    soap::check_name(&name, f.pos)?;
+                    soap::check_attribute_name(&name, mapping, f.pos)?;
+                    spec.response_attribute = Some(name);
+                }
+                catalog.soap_fields.insert(key.clone(), spec);
                 catalog.fields.insert(key, field);
             } else if let Some(directive) = d.get("rest") {
                 if d.contains_key("column") {
                     return Err(error(f.pos, "@rest and @column apply to different fields"));
                 }
-                let args = validate_inputs(&f.node.arguments, &input_type, root)?;
+                let allowed: &[_] = if root { &["column"] } else { &[] };
+                let args = validate_inputs(&f.node.arguments, &input_type, allowed, true)?;
+                rest_inputs.extend(f.node.arguments.iter().map(|arg| named(&arg.node.ty.node)));
                 let spec = definition(
                     directive,
                     &f.node,
@@ -988,6 +1015,15 @@ pub(super) fn load(
                 };
                 if soap_objects.contains(owner) {
                     soap::check_name(&key, f.pos)?;
+                    if let Some(mapping) = catalog.xml_field(&(owner.into(), name.into())) {
+                        soap::check_attribute_name(&key, mapping, f.pos)?;
+                        if mapping.text && std::mem::replace(&mut text, true) {
+                            return Err(error(
+                                f.pos,
+                                "a SOAP response object can have one XML text field",
+                            ));
+                        }
+                    }
                 }
                 keys.insert(
                     name.into(),
@@ -1019,7 +1055,42 @@ pub(super) fn load(
             }
         }
     }
+    let mut reached_inputs = BTreeSet::new();
+    while let Some(name) = soap_inputs.pop() {
+        if !reached_inputs.insert(name.clone()) {
+            continue;
+        }
+        let Some(t) = inputs.get(&name) else {
+            continue;
+        };
+        if let TypeKind::InputObject(input) = &t.node.kind {
+            validate_inputs(&input.fields, &soap_input_type, &["column", "xml"], false)?;
+            let members = soap::input_members(&input.fields, &soap_scalar, true)?;
+            soap_inputs.extend(members.iter().map(|member| named(&member.ty).to_owned()));
+            catalog.xml_inputs.insert(name, members);
+        }
+    }
+    let mut rest_reached = BTreeSet::new();
+    while let Some(name) = rest_inputs.pop() {
+        if rest_reached.insert(name)
+            && let Some(t) = inputs.get(name)
+            && let TypeKind::InputObject(input) = &t.node.kind
+        {
+            rest_inputs.extend(
+                input
+                    .fields
+                    .iter()
+                    .map(|member| named(&member.node.ty.node)),
+            );
+        }
+    }
     for t in inputs.values() {
+        let name = t.node.name.node.as_str();
+        if let Some(directive) = directives(&t.node.directives, &["xml"])?.get("xml") {
+            catalog
+                .xml_types
+                .insert(name.into(), soap::xml(directive, None, false)?);
+        }
         match &t.node.kind {
             TypeKind::Enum(values) => {
                 let mut names = BTreeSet::new();
@@ -1045,7 +1116,11 @@ pub(super) fn load(
                 if input.fields.is_empty() {
                     return Err(error(t.pos, "input types require fields"));
                 }
-                validate_inputs(&input.fields, &input_type, true)?;
+                if !reached_inputs.contains(name) {
+                    validate_inputs(&input.fields, &input_type, &["column"], true)?;
+                } else if rest_reached.contains(name) {
+                    validate_inputs(&input.fields, &input_type, &["column", "xml"], true)?;
+                }
             }
             _ => unreachable!(),
         }
@@ -1254,7 +1329,7 @@ pub(super) fn uses_date_time(
                         .filter(move |field| field.node.name.node == name.as_str())
                 }),
         )
-        .filter(|field| has_rest(&field.node))
+        .filter(|field| has_source(&field.node))
         .any(output)
         || catalog.objects.keys().any(|name| {
             fields(&objects[name].node).iter().any(|field| {
@@ -1339,13 +1414,13 @@ pub(super) fn column_key(values: &[Positioned<ConstDirective>]) -> Option<&Posit
 fn validate_inputs<'a>(
     fields: &'a [Positioned<InputValueDefinition>],
     input_type: &impl Fn(&str) -> bool,
-    allow_column: bool,
+    allowed: &[&str],
+    unique_keys: bool,
 ) -> Result<BTreeSet<&'a str>, Error> {
     let mut names = BTreeSet::new();
     let mut keys = BTreeSet::new();
     for field in fields {
         let name = field.node.name.node.as_str();
-        let allowed: &[_] = if allow_column { &["column"] } else { &[] };
         let directives = directives(&field.node.directives, allowed)?;
         if name.starts_with("__") || !names.insert(name) || !input_type(named(&field.node.ty.node))
         {
@@ -1364,7 +1439,7 @@ fn validate_inputs<'a>(
             }
             None => name,
         };
-        if !keys.insert(key) {
+        if unique_keys && !keys.insert(key) {
             return Err(error(field.pos, "repeated REST input key"));
         }
     }

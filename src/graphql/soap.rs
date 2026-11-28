@@ -1,6 +1,7 @@
 use super::rest::{RestField, RestMethod, Template, TemplatePart, column_key};
-use super::schema::{string, strings};
+use super::schema::{directives, string, strings};
 use super::*;
+use async_graphql_parser::Positioned;
 use async_graphql_value::ConstValue;
 use std::collections::BTreeSet;
 
@@ -9,9 +10,11 @@ pub struct SoapField {
     pub operation: String,
     pub namespace: String,
     pub action: String,
-    pub body: Vec<(String, Template)>,
+    pub body: Option<Vec<(String, Template)>>,
+    pub arguments: Vec<XmlInput>,
     pub qualified: bool,
     pub response: String,
+    pub response_attribute: Option<String>,
     pub result: Vec<String>,
     pub null_when: Option<SoapNullWhen>,
     pub null_fault: Vec<String>,
@@ -23,10 +26,22 @@ pub struct SoapNullWhen {
     pub equals: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct XmlMapping {
     pub namespace: Option<String>,
+    pub attribute: bool,
+    pub text: bool,
     pub item: Option<String>,
+    pub nillable: bool,
+    pub xsi_type: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct XmlInput {
+    pub name: String,
+    pub key: String,
+    pub ty: Type,
+    pub mapping: XmlMapping,
 }
 
 fn optional_string(d: &ConstDirective, key: &str) -> Result<Option<String>, Error> {
@@ -47,15 +62,142 @@ fn path(d: &ConstDirective, key: &str) -> Result<Vec<String>, Error> {
     }
 }
 
-pub(super) fn xml(d: &ConstDirective) -> Result<XmlMapping, Error> {
+pub(super) fn xml(
+    d: &ConstDirective,
+    ty: Option<&Type>,
+    scalar: bool,
+) -> Result<XmlMapping, Error> {
+    let flag = |key| match d.get_argument(key) {
+        None => Ok(false),
+        Some(value) => match value.node {
+            ConstValue::Boolean(flag) => Ok(flag),
+            _ => Err(error(value.pos, format!("@xml {key} must be a Boolean"))),
+        },
+    };
     let item = optional_string(d, "item")?;
     if let Some(name) = &item {
         check_name(name, d.name.pos)?;
+        if ty.is_some_and(|ty| !matches!(ty.base, BaseType::List(_))) {
+            return Err(error(d.name.pos, "@xml item requires a list"));
+        }
+    }
+    let namespace = optional_string(d, "namespace")?;
+    let attribute = flag("attribute")?;
+    let text = flag("text")?;
+    let nillable = flag("nillable")?;
+    let xsi_type = optional_string(d, "type")?
+        .map(|value| {
+            let Some((uri, name)) = value.strip_prefix('{').and_then(|s| s.split_once('}')) else {
+                return Err(error(d.name.pos, "@xml type requires {namespace}name"));
+            };
+            check_name(name, d.name.pos)?;
+            check_namespace(uri, d.name.pos)?;
+            Ok((uri.to_owned(), name.to_owned()))
+        })
+        .transpose()?;
+    if let Some(ns) = &namespace {
+        check_namespace(ns, d.name.pos)?;
+    }
+    if attribute || text {
+        if !scalar || !ty.is_some_and(|ty| matches!(ty.base, BaseType::Named(_))) {
+            return Err(error(
+                d.name.pos,
+                "@xml attribute and text require a scalar field",
+            ));
+        }
+        if item.is_some()
+            || nillable
+            || xsi_type.is_some()
+            || (text && (attribute || namespace.is_some()))
+        {
+            return Err(error(d.name.pos, "contradictory @xml arguments"));
+        }
     }
     Ok(XmlMapping {
-        namespace: optional_string(d, "namespace")?,
+        namespace,
+        attribute,
+        text,
         item,
+        nillable,
+        xsi_type,
     })
+}
+
+pub(super) fn check_attribute_name(key: &str, mapping: &XmlMapping, pos: Pos) -> Result<(), Error> {
+    if mapping.attribute && key == "xmlns" && mapping.namespace.as_deref().unwrap_or("").is_empty()
+    {
+        return Err(error(
+            pos,
+            "xmlns is reserved for XML namespace declarations",
+        ));
+    }
+    Ok(())
+}
+
+fn check_namespace(uri: &str, pos: Pos) -> Result<(), Error> {
+    if uri == "http://www.w3.org/2000/xmlns/" {
+        return Err(error(pos, "the XML namespace declaration URI is reserved"));
+    }
+    Ok(())
+}
+
+pub(super) fn input_members(
+    fields: &[Positioned<InputValueDefinition>],
+    scalar: &impl Fn(&str) -> bool,
+    check_content: bool,
+) -> Result<Vec<XmlInput>, Error> {
+    let mut attributes = BTreeSet::new();
+    let mut text = false;
+    let mut elements = false;
+    let mut members = Vec::new();
+    for field in fields {
+        let arg = &field.node;
+        let name = arg.name.node.as_str();
+        let key = column_key(&arg.directives)
+            .and_then(|value| match &value.node {
+                ConstValue::String(key) => Some(key.as_str()),
+                _ => None,
+            })
+            .unwrap_or(name);
+        check_name(key, field.pos)?;
+        let mapping = directives(&arg.directives, &["column", "xml"])?
+            .get("xml")
+            .map(|d| xml(d, Some(&arg.ty.node), scalar(named(&arg.ty.node))))
+            .transpose()?
+            .unwrap_or_default();
+        check_attribute_name(key, &mapping, field.pos)?;
+        if mapping.attribute {
+            if !attributes.insert((
+                key.to_owned(),
+                mapping.namespace.clone().unwrap_or_default(),
+            )) {
+                return Err(error(field.pos, "repeated XML attribute"));
+            }
+        } else if mapping.text {
+            if check_content && (text || elements) {
+                return Err(error(
+                    field.pos,
+                    "@xml text requires a single text field and attributes",
+                ));
+            }
+            text = true;
+        } else {
+            if check_content && text {
+                return Err(error(
+                    field.pos,
+                    "@xml text requires a single text field and attributes",
+                ));
+            }
+            elements = true;
+        }
+        members.push(XmlInput {
+            name: name.into(),
+            key: key.into(),
+            ty: arg.ty.node.clone(),
+            mapping,
+        });
+    }
+    Ok(members)
 }
 
 pub(super) fn has_soap(field: &FieldDefinition) -> bool {
@@ -66,9 +208,18 @@ pub(super) fn definition(
     d: &ConstDirective,
     field: &FieldDefinition,
     names: &BTreeSet<&str>,
+    arguments: Vec<XmlInput>,
+    scalar: &impl Fn(&str) -> bool,
 ) -> Result<(RestField, SoapField), Error> {
     let invalid = |message| error(d.name.pos, message);
     let operation = string(d, "operation")?;
+    let namespace = string(d, "namespace")?;
+    check_namespace(&namespace, d.name.pos)?;
+    if namespace == "http://www.w3.org/XML/1998/namespace" {
+        return Err(invalid(
+            "@soap namespace cannot be the reserved XML namespace",
+        ));
+    }
     let response =
         optional_string(d, "response")?.unwrap_or_else(|| format!("{operation}Response"));
     let result = path(d, "result")?;
@@ -81,66 +232,65 @@ pub(super) fn definition(
         Some(ConstValue::Enum(form)) if form == "UNQUALIFIED" => false,
         _ => return Err(invalid("@soap elements must be QUALIFIED or UNQUALIFIED")),
     };
-    let body: Vec<(String, Template)> = match d.get_argument("body") {
+    let body = match d.get_argument("body") {
         Some(value) => {
             let ConstValue::Object(values) = &value.node else {
                 return Err(invalid("@soap body must be an object"));
             };
-            values
-                .iter()
-                .filter(|(_, value)| **value != ConstValue::Null)
-                .map(|(key, value)| {
-                    let template = match value {
-                        ConstValue::String(text) if text.contains("{{") => {
-                            Template::parse(text).map_err(invalid)?
+            Some(
+                values
+                    .iter()
+                    .filter(|(_, value)| **value != ConstValue::Null)
+                    .map(|(key, value)| {
+                        let template = match value {
+                            ConstValue::String(text) if text.contains("{{") => {
+                                Template::parse(text).map_err(invalid)?
+                            }
+                            ConstValue::String(text) => {
+                                Template(vec![TemplatePart::Literal(text.clone())])
+                            }
+                            ConstValue::Boolean(value) => {
+                                Template(vec![TemplatePart::Literal(value.to_string())])
+                            }
+                            ConstValue::Number(value) => {
+                                Template(vec![TemplatePart::Literal(value.to_string())])
+                            }
+                            _ => return Err(invalid("@soap body elements require scalar values")),
+                        };
+                        check_name(key, d.name.pos)?;
+                        for part in &template.0 {
+                            let TemplatePart::Field(name) = part else {
+                                continue;
+                            };
+                            if !names.contains(name.as_str()) {
+                                return Err(error(
+                                    d.name.pos,
+                                    format!("unknown SOAP template field {name}"),
+                                ));
+                            }
+                            if let Some(arg) = arguments.iter().find(|arg| &arg.name == name) {
+                                if arg.mapping.attribute || arg.mapping.text {
+                                    return Err(invalid(
+                                        "@soap body templates require element arguments",
+                                    ));
+                                }
+                                if template.0.len() != 1
+                                    && (!matches!(arg.ty.base, BaseType::Named(_))
+                                        || !scalar(named(&arg.ty)))
+                                {
+                                    return Err(invalid(
+                                        "@soap template interpolation requires a scalar argument",
+                                    ));
+                                }
+                            }
                         }
-                        ConstValue::String(text) => {
-                            Template(vec![TemplatePart::Literal(text.clone())])
-                        }
-                        ConstValue::Boolean(value) => {
-                            Template(vec![TemplatePart::Literal(value.to_string())])
-                        }
-                        ConstValue::Number(value) => {
-                            Template(vec![TemplatePart::Literal(value.to_string())])
-                        }
-                        _ => return Err(invalid("@soap body elements require scalar values")),
-                    };
-                    for part in &template.0 {
-                        if let TemplatePart::Field(name) = part
-                            && !names.contains(name.as_str())
-                        {
-                            return Err(error(
-                                d.name.pos,
-                                format!("unknown SOAP template field {name}"),
-                            ));
-                        }
-                    }
-                    Ok((key.to_string(), template))
-                })
-                .collect::<Result<_, _>>()?
-        }
-        None => field
-            .arguments
-            .iter()
-            .map(|arg| {
-                let arg = &arg.node;
-                let name = arg.name.node.as_str();
-                let key = column_key(&arg.directives)
-                    .and_then(|value| match &value.node {
-                        ConstValue::String(key) => Some(key.as_str()),
-                        _ => None,
+                        Ok((key.to_string(), template))
                     })
-                    .unwrap_or(name);
-                (
-                    key.to_owned(),
-                    Template(vec![TemplatePart::Field(name.into())]),
-                )
-            })
-            .collect(),
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        None => None,
     };
-    for (name, _) in &body {
-        check_name(name, d.name.pos)?;
-    }
     let null_when = d
         .get_argument("null_when")
         .map(|value| {
@@ -197,11 +347,13 @@ pub(super) fn definition(
         },
         SoapField {
             operation,
-            namespace: string(d, "namespace")?,
+            namespace,
             action: optional_string(d, "action")?.unwrap_or_default(),
             body,
+            arguments,
             qualified,
             response,
+            response_attribute: None,
             result,
             null_when,
             null_fault,

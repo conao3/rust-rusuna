@@ -3,6 +3,7 @@ use bytes::Bytes;
 use rusuna_http_client::http::{HeaderMap, HeaderValue, header::CONTENT_TYPE};
 use std::time::Duration;
 
+mod request;
 mod xml;
 
 pub(super) use xml::Envelope;
@@ -113,6 +114,8 @@ impl SoapSource {
         &self,
         headers: &mut HeaderMap,
         field: &rusuna::SoapField,
+        catalog: &rusuna::RestCatalog,
+        argument: impl Fn(&str) -> async_graphql::Result<Option<Json>>,
         render: impl Fn(&rusuna::Template) -> async_graphql::Result<Option<String>>,
     ) -> async_graphql::Result<Bytes> {
         let action = || {
@@ -141,21 +144,7 @@ impl SoapSource {
             }
         };
         headers.insert(CONTENT_TYPE, content_type);
-        let prefix = if field.qualified { "m:" } else { "" };
-        let namespace = xml::escape(&field.namespace)?;
-        let envelope = self.version.namespace();
-        let operation = &field.operation;
-        let mut body = format!(
-            "<soap:Envelope xmlns:soap=\"{envelope}\"><soap:Body><m:{operation} xmlns:m=\"{namespace}\">"
-        );
-        for (name, template) in &field.body {
-            if let Some(value) = render(template)? {
-                let value = xml::escape(&value)?;
-                write!(body, "<{prefix}{name}>{value}</{prefix}{name}>").unwrap();
-            }
-        }
-        write!(body, "</m:{operation}></soap:Body></soap:Envelope>").unwrap();
-        Ok(body.into())
+        Ok(request::body(self.version, field, catalog, argument, render)?.into())
     }
 
     pub(super) fn response(
