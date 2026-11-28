@@ -5,12 +5,15 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json as AxumJson, Router};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::{DateTime, TimeDelta};
 use futures_util::StreamExt;
 use rusuna::{Session, Value};
 use rusuna_async_graphql::{
-    Builder, ClientHeaders, RemoteSchema, RestSource, SoapSource, SoapVersion,
+    Builder, ClientHeaders, PasswordType, RemoteSchema, RestSource, SoapSource, SoapVersion,
 };
 use serde_json::{Value as Json, json};
+use sha1::{Digest, Sha1};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use support::database;
@@ -982,7 +985,7 @@ async fn soap_nested_batches_escape_distinct_keys_skip_nulls_and_report_each_fai
         if call.body.contains("<m:Keys>c</m:Keys>") && !call.body.contains("a&lt;&amp;") {
             return (StatusCode::BAD_GATEWAY, "bad gateway").into_response();
         }
-        let mut response = soap_reply(SOAP11, "Lookup", concat!(
+        let mut response = soap_reply_with_header("Lookup", r#"<Trace xmlns="urn:trace">batch trace</Trace>"#, concat!(
             "<Item><WireKey>c</WireKey><Owner>9</Owner><Label>blocked</Label></Item>",
             "<Item><WireKey>a&lt;&amp;</WireKey><Owner>7</Owner><Label>visible</Label></Item>"
         ));
@@ -1004,12 +1007,13 @@ async fn soap_nested_batches_escape_distinct_keys_skip_nulls_and_report_each_fai
                              result: ["Item"], roles: ["user"],
                              batch: {element: "Keys", key: "key", max_size: 2})
         }
-        type Item @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["label", "raw", "origin"]) {
+        type Item @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["label", "raw", "origin", "trace"]) {
           key: String! @column(name: "WireKey")
           owner: Int! @column(name: "Owner")
           label: String! @column(name: "Label")
           raw: JSON! @body
           origin: String @response_header(name: "x-origin")
+          trace: String @soap_header(name: "Trace", namespace: "urn:trace")
         }
     "#).unwrap();
     let schema = Builder::new(Arc::new(sdl), "user")
@@ -1050,11 +1054,11 @@ async fn soap_nested_batches_escape_distinct_keys_skip_nulls_and_report_each_fai
         }
     }
     assert_eq!(calls.lock().unwrap().len(), 3);
-    let result = query(&schema, "{ restParents { lookup { label raw origin } } parents_aggregate(where: {key: {_neq: \"b\"}}) { nodes { lookup { label } } } }", user(7)).await;
+    let result = query(&schema, "{ restParents { lookup { label raw origin trace } } parents_aggregate(where: {key: {_neq: \"b\"}}) { nodes { lookup { label } } } }", user(7)).await;
     assert_eq!(
         result,
         json!({"data": {
-            "restParents": [{"lookup": {"label": "visible", "raw": {"WireKey": "a<&", "Owner": "7", "Label": "visible"}, "origin": "batch"}}, {"lookup": null}],
+            "restParents": [{"lookup": {"label": "visible", "raw": {"WireKey": "a<&", "Owner": "7", "Label": "visible"}, "origin": "batch", "trace": "batch trace"}}, {"lookup": null}],
             "parents_aggregate": {"nodes": [{"lookup": {"label": "visible"}}, {"lookup": {"label": "visible"}}, {"lookup": null}]}
         }})
     );
@@ -1190,6 +1194,11 @@ async fn soap_subscriptions_share_by_request_and_apply_each_subscribers_permissi
     let (url, calls) = upstream({
         let changed = changed.clone();
         move |call, _| {
+            assert!(call.body.contains("<wsse:UsernameToken>"));
+            assert!(call.body.contains("urn:uuid:"));
+            if call.body.contains("<Tenant>other</Tenant>") {
+                return soap_reply(SOAP11, "Poll", "<Row><ID>9</ID><Owner>7</Owner></Row>");
+            }
             if call.body.contains("<m:Group>5</m:Group>") {
                 return soap_reply(SOAP11, "Poll", "<Row><ID>5</ID><Owner>7</Owner></Row>");
             }
@@ -1201,9 +1210,9 @@ async fn soap_subscriptions_share_by_request_and_apply_each_subscribers_permissi
             } else {
                 2
             };
-            soap_reply(
-                SOAP11,
+            soap_reply_with_header(
                 "Poll",
+                r#"<Trace xmlns="urn:trace">poll</Trace>"#,
                 &format!(
                     "<Row><ID>1</ID><Owner>7</Owner></Row><Row><ID>{id}</ID><Owner>9</Owner></Row>"
                 ),
@@ -1218,25 +1227,33 @@ async fn soap_subscriptions_share_by_request_and_apply_each_subscribers_permissi
         .unwrap()
         .forward_header("x-view")
         .unwrap()
+        .soap_header("<Tenant>{{$tenant}}</Tenant>")
+        .unwrap()
+        .username_token("poll-user", PASSWORD, PasswordType::Digest)
+        .timestamp(Duration::from_secs(60))
+        .addressing(true)
         .poll_interval(Duration::from_secs(10));
     let sdl = r#"
         type Query {
           rows(group: Int = 4, unused: Int): [Row!]!
-            @soap(source: "api", operation: "Poll", namespace: "urn:service", body: {Group: "{{group}}"},
+            @soap(source: "api", operation: "Poll", namespace: "urn:service", action: "urn:poll", body: {Group: "{{group}}"},
                   result: ["Row"], filter: true, subscribe: true, roles: ["user"])
         }
-        type Row @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["id"]) {
+        type Row @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["id", "trace"]) {
           id: Int! @column(name: "ID")
           owner: Int! @column(name: "Owner")
+          trace: String @soap_header(name: "Trace", namespace: "urn:trace")
         }
     "#;
+    let poll_user = |owner| user(owner).variable("tenant", Value::Text("same".into()));
     let first = schema(sdl, source.clone(), "user");
     let second = schema(sdl, source, "user");
     let mut first_stream = first.execute_stream(
-        Request::new("subscription { rows(where: {id: {_eq: 1}}) { id } }").data(user(7)),
+        Request::new("subscription { rows(where: {id: {_eq: 1}}) { id } }").data(poll_user(7)),
     );
-    let mut second_stream = second
-        .execute_stream(Request::new("subscription { rows(unused: 100) { id } }").data(user(9)));
+    let mut second_stream = second.execute_stream(
+        Request::new("subscription { rows(unused: 100) { id trace } }").data(poll_user(9)),
+    );
     assert_eq!(
         first_stream
             .next()
@@ -1259,12 +1276,12 @@ async fn soap_subscriptions_share_by_request_and_apply_each_subscribers_permissi
             .data
             .into_json()
             .unwrap(),
-        json!({"rows": [{"id": 2}]})
+        json!({"rows": [{"id": 2, "trace": "poll"}]})
     );
     assert_eq!(calls.lock().unwrap().len(), 1);
 
-    let mut changed_body =
-        first.execute_stream(Request::new("subscription { rows(group: 5) { id } }").data(user(7)));
+    let mut changed_body = first
+        .execute_stream(Request::new("subscription { rows(group: 5) { id } }").data(poll_user(7)));
     assert_eq!(
         changed_body
             .next()
@@ -1281,7 +1298,7 @@ async fn soap_subscriptions_share_by_request_and_apply_each_subscribers_permissi
     headers.insert("x-view", "extra".parse().unwrap());
     let mut changed_header = first.execute_stream(
         Request::new("subscription { rows { id } }")
-            .data(user(7))
+            .data(poll_user(7))
             .data(ClientHeaders(headers)),
     );
     assert_eq!(
@@ -1296,7 +1313,23 @@ async fn soap_subscriptions_share_by_request_and_apply_each_subscribers_permissi
             .unwrap(),
         json!({"rows": [{"id": 8}]})
     );
-    assert_eq!(calls.lock().unwrap().len(), 3);
+    let mut changed_soap_header = first.execute_stream(
+        Request::new("subscription { rows { id } }")
+            .data(user(7).variable("tenant", Value::Text("other".into()))),
+    );
+    assert_eq!(
+        changed_soap_header
+            .next()
+            .await
+            .unwrap()
+            .into_result()
+            .unwrap()
+            .data
+            .into_json()
+            .unwrap(),
+        json!({"rows": [{"id": 9}]})
+    );
+    assert_eq!(calls.lock().unwrap().len(), 4);
     changed.store(true, std::sync::atomic::Ordering::Relaxed);
     tokio::time::advance(Duration::from_secs(10)).await;
     let mut first_event = first_stream.next();
@@ -1313,9 +1346,9 @@ async fn soap_subscriptions_share_by_request_and_apply_each_subscribers_permissi
             .data
             .into_json()
             .unwrap(),
-        json!({"rows": [{"id": 3}]})
+        json!({"rows": [{"id": 3, "trace": "poll"}]})
     );
-    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert_eq!(calls.lock().unwrap().len(), 5);
     resume.send(()).unwrap();
 }
 
@@ -1420,4 +1453,354 @@ fn soap_phase_four_rejects_incompatible_directives_in_sdl() {
         );
         assert!(rusuna::Schema::from_sdl(&sdl).is_err(), "{sdl}");
     }
+}
+
+const WSSE: &str =
+    "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd";
+const WSU: &str =
+    "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd";
+const WSA: &str = "http://www.w3.org/2005/08/addressing";
+const PASSWORD: &str = "a secret <&é>";
+const AUTH_SDL: &str = r#"
+    type Query {
+      read: Output @soap(source: "api", operation: "Read", namespace: "urn:service", action: "urn:read")
+    }
+    type Output {
+      value: String @column(name: "Value")
+      trace: String @soap_header(name: "Trace", namespace: "urn:trace")
+    }
+"#;
+
+fn soap_reply_with_header(operation: &str, header: &str, children: &str) -> Response {
+    (
+        StatusCode::OK,
+        [("content-type", "text/xml")],
+        format!("<s:Envelope xmlns:s=\"{SOAP11}\"><s:Header>{header}</s:Header>\
+                 <s:Body><{operation}Response xmlns=\"urn:service\">{children}</{operation}Response></s:Body></s:Envelope>"),
+    )
+        .into_response()
+}
+
+fn xml_child<'a, 'input>(
+    parent: roxmltree::Node<'a, 'input>,
+    namespace: &str,
+    name: &str,
+) -> roxmltree::Node<'a, 'input> {
+    parent
+        .children()
+        .find(|node| node.has_tag_name((namespace, name)))
+        .unwrap_or_else(|| panic!("missing {name} in {namespace}"))
+}
+
+#[tokio::test]
+async fn soap_digest_and_addressing_refresh_per_retry_and_keep_query_deduplication() {
+    let (url, calls) = upstream(|_, index| {
+        if index == 0 {
+            return (StatusCode::SERVICE_UNAVAILABLE, "retry").into_response();
+        }
+        soap_reply_with_header(
+            "Read",
+            r#"<Trace xmlns="urn:wrong">wrong</Trace><t:Trace xmlns:t="urn:trace">retry &amp; ok</t:Trace>"#,
+            "<Value>ok</Value>",
+        )
+    })
+    .await;
+    let endpoint = format!("{url}?a=1&b=2");
+    let source = SoapSource::new("api", &endpoint)
+        .unwrap()
+        .soap_header(r#"<h:Context xmlns:h="urn:context" h:tenant='pre {{$tenant}} &amp; "'><![CDATA[<{{$tenant}}>]]><h:Child>{{$tenant}}</h:Child></h:Context>"#)
+        .unwrap()
+        .username_token("user<&", PASSWORD, PasswordType::Digest)
+        .timestamp(Duration::from_secs(75))
+        .addressing(true)
+        .ignore_namespaces(true)
+        .retry(1, Duration::ZERO);
+    let schema = schema(AUTH_SDL, source, "admin");
+    let tenant = "a<&\"'\r\n\t";
+    let session = Session::new("admin").variable("tenant", Value::Text(tenant.into()));
+    let result = query(
+        &schema,
+        "{ read { value trace } alias: read { trace } }",
+        session,
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!({"data":{"read":{"value":"ok","trace":"retry & ok"},"alias":{"trace":"retry & ok"}}})
+    );
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    let mut nonces = Vec::new();
+    let mut ids = Vec::new();
+    for call in &*calls {
+        assert!(!call.body.contains(PASSWORD));
+        let document = roxmltree::Document::parse(&call.body).unwrap();
+        let envelope = document.root_element();
+        let header = xml_child(envelope, SOAP11, "Header");
+        assert_eq!(
+            header.next_sibling_element(),
+            Some(xml_child(envelope, SOAP11, "Body"))
+        );
+        let context = xml_child(header, "urn:context", "Context");
+        assert_eq!(
+            context.attribute(("urn:context", "tenant")),
+            Some(format!("pre {tenant} & \"").as_str())
+        );
+        assert_eq!(context.text(), Some(format!("<{tenant}>").as_str()));
+        assert_eq!(
+            xml_child(context, "urn:context", "Child").text(),
+            Some(tenant)
+        );
+        assert_eq!(
+            header
+                .children()
+                .filter(|node| node.has_tag_name((WSSE, "Security")))
+                .count(),
+            1
+        );
+        let security = xml_child(header, WSSE, "Security");
+        assert_eq!(security.attribute((SOAP11, "mustUnderstand")), Some("1"));
+        let token = xml_child(security, WSSE, "UsernameToken");
+        let pass = xml_child(token, WSSE, "Password");
+        assert!(pass.attribute("Type").unwrap().ends_with("#PasswordDigest"));
+        assert_eq!(xml_child(token, WSSE, "Username").text(), Some("user<&"));
+        let nonce = xml_child(token, WSSE, "Nonce");
+        assert!(
+            nonce
+                .attribute("EncodingType")
+                .unwrap()
+                .ends_with("#Base64Binary")
+        );
+        let nonce = STANDARD.decode(nonce.text().unwrap()).unwrap();
+        assert_eq!(nonce.len(), 16);
+        let created = xml_child(token, WSU, "Created").text().unwrap();
+        let digest =
+            Sha1::digest([nonce.as_slice(), created.as_bytes(), PASSWORD.as_bytes()].concat());
+        assert_eq!(pass.text().unwrap(), STANDARD.encode(digest));
+        let timestamp = xml_child(security, WSU, "Timestamp");
+        let expiry = xml_child(timestamp, WSU, "Expires").text().unwrap();
+        assert_eq!(xml_child(timestamp, WSU, "Created").text(), Some(created));
+        assert!(created.ends_with('Z') && expiry.ends_with('Z'));
+        assert_eq!(
+            DateTime::parse_from_rfc3339(expiry).unwrap()
+                - DateTime::parse_from_rfc3339(created).unwrap(),
+            TimeDelta::seconds(75)
+        );
+        assert_eq!(xml_child(header, WSA, "To").text(), Some(endpoint.as_str()));
+        assert_eq!(xml_child(header, WSA, "Action").text(), Some("urn:read"));
+        let reply = xml_child(header, WSA, "ReplyTo");
+        assert_eq!(
+            xml_child(reply, WSA, "Address").text(),
+            Some("http://www.w3.org/2005/08/addressing/anonymous")
+        );
+        let id = xml_child(header, WSA, "MessageID")
+            .text()
+            .unwrap()
+            .strip_prefix("urn:uuid:")
+            .unwrap();
+        let id = uuid::Uuid::parse_str(id).unwrap();
+        assert_eq!(id.get_version_num(), 4);
+        nonces.push(nonce);
+        ids.push(id);
+    }
+    assert_ne!(nonces[0], nonces[1]);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn soap_header_requires_one_well_formed_element_and_session_only_templates() {
+    let source = SoapSource::new("api", "https://example.test/soap").unwrap();
+    for invalid in [
+        "<!DOCTYPE h><h/>",
+        "<h/><h/>",
+        "<h>",
+        "<1h/>",
+        "<p:h/>",
+        "<h a='1'a2='2'/>",
+        "<h a='<'/>",
+        "<h a='&bogus;'/>",
+        "<h xmlns:p='urn:one' xmlns:q='urn:one' p:a='1' q:a='2'/>",
+        "<h{{$session}}/>",
+        "<h {{$session}}='x'/>",
+        "<h>{{argument}}</h>",
+        "<h a='{{$unterminated'/>",
+        "<h>&#0;</h>",
+    ] {
+        assert!(source.clone().soap_header(invalid).is_err(), "{invalid}");
+    }
+    assert!(
+        source
+            .soap_header(
+                r#" <x:Token xmlns:x="urn:token" attribute="a{b}">{{$session-variable}}</x:Token> "#
+            )
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn soap_header_missing_or_null_session_values_fail_before_sending() {
+    let (url, calls) = upstream(|_, _| unreachable!()).await;
+    let source = SoapSource::new("api", &url)
+        .unwrap()
+        .session_header("x-tenant", "{{$http-tenant}}")
+        .unwrap()
+        .soap_header("<Header>{{$soap-tenant}}</Header>")
+        .unwrap();
+    let schema = schema(AUTH_SDL, source, "admin");
+    for (http, soap, expected) in [
+        (None, None, "missing session variable `http-tenant`"),
+        (
+            Some(Value::Text("http".into())),
+            None,
+            "missing session variable `soap-tenant`",
+        ),
+        (
+            Some(Value::Text("http".into())),
+            Some(Value::Null),
+            "a session header value is null",
+        ),
+        (
+            Some(Value::Text("http".into())),
+            Some(Value::Text("\0".into())),
+            "the SOAP request contains a character outside XML 1.0",
+        ),
+    ] {
+        let mut session = Session::new("admin");
+        if let Some(value) = http {
+            session = session.variable("http-tenant", value);
+        }
+        if let Some(value) = soap {
+            session = session.variable("soap-tenant", value);
+        }
+        let result = query(&schema, "{ read { value } }", session).await;
+        assert_eq!(result["errors"][0]["message"], expected);
+        assert_eq!(
+            result["errors"][0]["extensions"]["code"],
+            "validation-failed"
+        );
+    }
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn soap_addressing_requires_an_action_when_the_adapter_schema_is_built() {
+    let sdl = AUTH_SDL.replace(r#"action: "urn:read""#, r#"action: """#);
+    let schema = Arc::new(rusuna::Schema::from_sdl(&sdl).unwrap());
+    let source = SoapSource::new("api", "https://example.test/soap").unwrap();
+    assert!(
+        Builder::new(schema.clone(), "admin")
+            .soap(source.clone())
+            .build()
+            .is_ok()
+    );
+    let error = Builder::new(schema, "admin")
+        .soap(source.addressing(true))
+        .build()
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("WS-Addressing requires a non-empty @soap action on Query.read")
+    );
+}
+
+#[test]
+fn soap_response_header_rejects_non_soap_placements_and_invalid_fields() {
+    for field in [
+        "trace: String! @soap_header(name: \"Trace\")",
+        "trace: [String] @soap_header(name: \"Trace\")",
+        "trace: Int @soap_header(name: \"Trace\")",
+        "trace(arg: String): String @soap_header(name: \"Trace\")",
+        "trace: String @soap_header(name: \"Trace\") @column(name: \"Trace\")",
+        "trace: String @soap_header(name: \"q:Trace\")",
+        "trace: String @soap_header(name: \"Trace\", namespace: 42)",
+    ] {
+        let sdl = AUTH_SDL.replace(
+            r#"trace: String @soap_header(name: "Trace", namespace: "urn:trace")"#,
+            field,
+        );
+        assert!(rusuna::Schema::from_sdl(&sdl).is_err(), "{field}");
+    }
+    for sdl in [
+        AUTH_SDL.replace(r#"type Query {"#, r#"type Query { trace: String @soap_header(name: "Trace")"#),
+        AUTH_SDL.replace(r#"type Query {"#, r#"type Query { other: Output @rest(source: "r", path: "/")"#),
+        AUTH_SDL.replace(r#"type Query {"#, r#"type Query { other: Outer @rest(source: "r", path: "/")"#) + "type Outer { nested: [Output!] }",
+        AUTH_SDL.replace(r#"@soap(source: "api", operation: "Read", namespace: "urn:service", action: "urn:read")"#, r#"@rest(source: "r", path: "/")"#),
+        AUTH_SDL.replace("read: Output", r#"read(arg: Input): Output"#) + r#"input Input { value: String @soap_header(name: "Trace") }"#,
+    ] {
+        assert!(rusuna::Schema::from_sdl(&sdl).is_err(), "{sdl}");
+    }
+}
+
+#[tokio::test]
+async fn soap_response_headers_follow_each_page_into_nested_lists() {
+    let (url, calls) = upstream(|call, _| {
+        if call.body.contains("<m:After>next</m:After>") {
+            soap_reply_with_header("Read", r#"<h:Trace xmlns:h="urn:trace">second</h:Trace>"#, "<Row><Item><Value>two</Value></Item><Item><Value>three</Value></Item></Row><Next>next</Next>")
+        } else {
+            soap_reply_with_header("Read", "<Trace>wrong namespace</Trace>", "<Row><Item><Value>one</Value></Item></Row><Next>next</Next>")
+        }
+    })
+    .await;
+    let sdl = AUTH_SDL.replace("read: Output", "read: [Row!]!")
+        .replace(r#"action: "urn:read")"#, r#"action: "urn:read", result: ["Row"], paginate: {cursor: {next: ["Next"], element: "After"}})"#)
+        + r#"type Row { items: [Output!]! @column(name: "Item") }"#;
+    let source = SoapSource::new("api", &url)
+        .unwrap()
+        .username_token("user", PASSWORD, PasswordType::Digest)
+        .timestamp(Duration::from_secs(60))
+        .addressing(true);
+    let schema = schema(&sdl, source, "admin");
+    let result = query(
+        &schema,
+        "{ read { items { value trace } } }",
+        Session::new("admin"),
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!({"data":{"read":[
+            {"items":[{"value":"one","trace":null}]},
+            {"items":[{"value":"two","trace":"second"},{"value":"three","trace":"second"}]}
+        ]}})
+    );
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn soap_must_understand_faults_keep_their_code_and_hide_reflected_passwords() {
+    let (url, _) = upstream(|_, index| {
+        if index == 0 {
+            return xml(StatusCode::INTERNAL_SERVER_ERROR, SOAP12,
+                "<s:Fault><s:Code><s:Value>s:MustUnderstand</s:Value></s:Code>\
+                 <s:Reason><s:Text xml:lang=\"en\">a secret &lt;&amp;é&gt;</s:Text></s:Reason>\
+                 <s:Detail><Message>reflected a secret &lt;&amp;é&gt;</Message></s:Detail></s:Fault>");
+        }
+        (StatusCode::BAD_REQUEST, format!("HTTP error with {PASSWORD}")).into_response()
+    }).await;
+    let source = SoapSource::new("api", &url)
+        .unwrap()
+        .version(SoapVersion::V1_2)
+        .username_token("user", PASSWORD, PasswordType::Text)
+        .expose_error_body(true);
+    assert!(!format!("{source:?}").contains(PASSWORD));
+    let schema = schema(AUTH_SDL, source, "admin");
+    let fault = query(&schema, "{ read { value } }", Session::new("admin")).await;
+    assert_eq!(
+        fault["errors"][0]["extensions"],
+        json!({
+            "code":"soap-fault",
+            "fault":{"code":"s:MustUnderstand","string":"[redacted]","detail":{"Message":"reflected [redacted]"}}
+        })
+    );
+    let http = query(&schema, "{ read { value } }", Session::new("admin")).await;
+    assert_eq!(
+        http["errors"][0]["extensions"],
+        json!({
+            "code":"soap-source-error",
+            "http":{"status":400,"body":"HTTP error with [redacted]"}
+        })
+    );
 }

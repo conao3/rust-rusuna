@@ -1,4 +1,5 @@
 # SOAP 1.1 port Example11: https://example.test/soap11
+# IssueInvoice declares SOAP headers. Configure request headers with SoapSource::soap_header.
 # Skipped SendAttachment: MIME attachments are unsupported
 
 type Query {

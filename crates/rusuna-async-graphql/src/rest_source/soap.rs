@@ -44,27 +44,30 @@ impl Execution<'_> {
     pub(super) fn request(
         &self,
         mut headers: HeaderMap,
+        session: &rusuna::Session,
         argument: impl Fn(&str) -> async_graphql::Result<Option<Json>>,
         render: impl Fn(&Template) -> async_graphql::Result<Option<String>>,
         replacement: Option<RequestOverride<'_>>,
     ) -> async_graphql::Result<(Call, HeaderMap)> {
-        let body = self.source.request_body(
-            &mut headers,
+        self.source.http_headers(&mut headers, self.soap)?;
+        let request = self.source.request(
             self.soap,
             self.catalog,
+            session,
             argument,
             render,
             replacement,
         )?;
         let transport = self.transport();
         let mut call = Call::new(transport, transport.url.clone(), &headers, None);
-        call.soap = Some((self.field.source.clone(), body));
+        call.soap = Some((self.field.source.clone(), Arc::new(request)));
         Ok((call, headers))
     }
 
     pub(super) fn page_request(
         &self,
         headers: &HeaderMap,
+        session: &rusuna::Session,
         argument: impl Fn(&str) -> async_graphql::Result<Option<Json>>,
         render: impl Fn(&Template) -> async_graphql::Result<Option<String>>,
         position: Option<&str>,
@@ -89,7 +92,7 @@ impl Execution<'_> {
         } else {
             None
         };
-        self.request(headers.clone(), argument, render, replacement)
+        self.request(headers.clone(), session, argument, render, replacement)
     }
 
     pub(super) fn response(
@@ -98,7 +101,18 @@ impl Execution<'_> {
         output: &Type,
         cursor: Option<&[String]>,
     ) -> async_graphql::Result<paginate::Page> {
-        let metadata = self.catalog.response_fields.contains_key(named(output));
+        let metadata = self
+            .catalog
+            .response_fields
+            .get(named(output))
+            .is_some_and(|fields| {
+                fields.values().any(|field| {
+                    matches!(
+                        field,
+                        RestResponseField::Body | RestResponseField::Header(_)
+                    )
+                })
+            });
         let (projected, headers) = match response {
             Upstream::Soap(envelope, headers) => {
                 let value = self.source.response(
@@ -115,6 +129,7 @@ impl Execution<'_> {
                 (value, Some(headers))
             }
             Upstream::Failed(reason) => return Err(soap_source::failure(reason)),
+            Upstream::InvalidSoap(error) => return Err(error.clone()),
             Upstream::Http { status, body } => {
                 return Err(status_error(
                     *status,
@@ -156,10 +171,12 @@ impl Execution<'_> {
         &self,
         state: &RestRequest,
         headers: &HeaderMap,
+        session: &rusuna::Session,
         argument: impl Fn(&str) -> async_graphql::Result<Option<Json>>,
         render: impl Fn(&Template) -> async_graphql::Result<Option<String>>,
     ) -> async_graphql::Result<Option<RestValue<'static>>> {
-        let (request, request_headers) = self.page_request(headers, &argument, &render, None)?;
+        let (request, request_headers) =
+            self.page_request(headers, session, &argument, &render, None)?;
         let calls = state.calls.lock().unwrap().clone();
         let load = |request, _| {
             let calls = calls.clone();
@@ -182,7 +199,7 @@ impl Execution<'_> {
                 self.field,
                 request,
                 |_, position| {
-                    self.page_request(headers, &argument, &render, Some(position))
+                    self.page_request(headers, session, &argument, &render, Some(position))
                         .map(|(call, _)| call)
                 },
                 load,

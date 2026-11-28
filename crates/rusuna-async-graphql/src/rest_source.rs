@@ -41,8 +41,8 @@ const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
 
 #[derive(Clone)]
 pub struct RestSource {
-    name: String,
-    url: Uri,
+    pub(super) name: String,
+    pub(super) url: Uri,
     fixed_headers: HeaderMap,
     session_headers: BTreeMap<String, (HeaderName, Template)>,
     forward: Vec<HeaderName>,
@@ -298,15 +298,20 @@ impl RestSource {
         uri: &Uri,
         headers: &HeaderMap,
         body: Option<Bytes>,
-        kind: RequestKind,
+        kind: RequestKind<'_>,
     ) -> Upstream {
         use rusuna_http_client::Error as HttpError;
-        let soap = !matches!(kind, RequestKind::Rest);
-        let (times, delay) = if matches!(kind, RequestKind::SoapQuery) || method == Method::GET {
-            self.retry
-        } else {
-            (0, Duration::ZERO)
+        let soap = matches!(kind, RequestKind::Soap { .. });
+        let password = match kind {
+            RequestKind::Soap { request, .. } => request.password(),
+            RequestKind::Rest => None,
         };
+        let (times, delay) =
+            if matches!(kind, RequestKind::Soap { retry: true, .. }) || method == Method::GET {
+                self.retry
+            } else {
+                (0, Duration::ZERO)
+            };
         let mut retries = 0;
         loop {
             let permit = self
@@ -314,9 +319,16 @@ impl RestSource {
                 .acquire()
                 .await
                 .expect("REST source semaphore is open");
+            let body = match kind {
+                RequestKind::Soap { request, .. } => match request.envelope() {
+                    Ok(xml) => Some(Bytes::from(xml)),
+                    Err(error) => return Upstream::InvalidSoap(error),
+                },
+                RequestKind::Rest => body.clone(),
+            };
             let response = self
                 .client
-                .request(method.clone(), uri, headers, body.clone(), self.limits)
+                .request(method.clone(), uri, headers, body, self.limits)
                 .await;
             drop(permit);
             let envelope = if soap {
@@ -356,8 +368,16 @@ impl RestSource {
                 Ok(response) if !response.status.is_success() => Upstream::Http {
                     status: response.status,
                     body: {
-                        let prefix = &response.body[..response.body.len().min(1024)];
-                        let mut body = String::from_utf8_lossy(prefix).into_owned();
+                        let mut body = match password {
+                            Some(password) => soap_source::redact_password(
+                                &String::from_utf8_lossy(&response.body),
+                                password,
+                            ),
+                            None => {
+                                let prefix = &response.body[..response.body.len().min(1024)];
+                                String::from_utf8_lossy(prefix).into_owned()
+                            }
+                        };
                         if body.len() > 1024 {
                             body.truncate(body.floor_char_boundary(1024));
                         }
@@ -388,10 +408,12 @@ impl RestSource {
 }
 
 #[derive(Clone, Copy)]
-enum RequestKind {
+enum RequestKind<'a> {
     Rest,
-    SoapQuery,
-    SoapMutation,
+    Soap {
+        request: &'a soap_source::Request,
+        retry: bool,
+    },
 }
 
 fn source_error(name: &str, message: &str) -> Error {
@@ -449,7 +471,7 @@ fn render(
                 }
                 utf8_percent_encode(&text, ENCODE).to_string()
             }
-            (Render::Header, Json::Null) => return Err(invalid("a session header value is null")),
+            (Render::Header, value) => header_text(value)?,
             (Render::Xml, Json::Null) if template.0.len() == 1 => {
                 return Ok(Vec::new());
             }
@@ -494,6 +516,20 @@ fn session_value(session: &rusuna::Session, name: &str) -> Result<Json, async_gr
         Some(_) => Err(invalid("invalid REST session value")),
         None => Err(invalid(format!("missing session variable `{name}`"))),
     }
+}
+
+fn header_text(value: Json) -> async_graphql::Result<String> {
+    if value.is_null() {
+        return Err(invalid("a session header value is null"));
+    }
+    Ok(as_text(value))
+}
+
+pub(super) fn session_header_value(
+    session: &rusuna::Session,
+    name: &str,
+) -> async_graphql::Result<String> {
+    header_text(session_value(session, name)?)
 }
 
 fn input_key(field: &InputValueDefinition) -> &str {
@@ -573,7 +609,7 @@ struct Call {
     table: Option<TableCall>,
     uri: Uri,
     headers: Vec<(HeaderName, Vec<HeaderValue>)>,
-    soap: Option<(String, Bytes)>,
+    soap: Option<(String, Arc<soap_source::Request>)>,
 }
 
 impl Call {
@@ -613,6 +649,7 @@ enum Upstream {
     },
     Failed(&'static str),
     InvalidHeader,
+    InvalidSoap(async_graphql::Error),
 }
 
 fn unexpected() -> async_graphql::Error {
@@ -677,12 +714,15 @@ async fn get(
     headers: &HeaderMap,
 ) -> Arc<Upstream> {
     let request = match &key.soap {
-        Some((_, body)) => source.request_with(
+        Some((_, request)) => source.request_with(
             Method::POST,
             &key.uri,
             headers,
-            Some(body.clone()),
-            RequestKind::SoapQuery,
+            None,
+            RequestKind::Soap {
+                request,
+                retry: true,
+            },
         ),
         None => source.request_with(Method::GET, &key.uri, headers, None, RequestKind::Rest),
     };
@@ -820,7 +860,7 @@ fn response_json<'a>(
         )),
         Upstream::Failed(reason) => Err(failure(reason)),
         Upstream::InvalidHeader => Err(invalid("invalid REST request header")),
-        Upstream::Soap(..) => unreachable!(),
+        Upstream::Soap(..) | Upstream::InvalidSoap(_) => unreachable!(),
         Upstream::Json {
             value: body,
             headers,
@@ -1025,11 +1065,20 @@ impl RestRuntime {
             }
         }
         for (key, field) in &schema.rest_catalog().fields {
-            if schema.rest_catalog().soap_field(key).is_some() {
-                if !runtime.soap_sources.contains_key(&field.source) {
-                    return Err(soap_source_error(
+            if let Some(soap) = schema.rest_catalog().soap_field(key) {
+                let source = runtime.soap_sources.get(&field.source).ok_or_else(|| {
+                    soap_source_error(
                         &field.source,
                         "source is referenced in SDL and needs Builder::soap",
+                    )
+                })?;
+                if source.addressing && soap.action.trim().is_empty() {
+                    return Err(soap_source_error(
+                        &field.source,
+                        &format!(
+                            "WS-Addressing requires a non-empty @soap action on {}.{}",
+                            key.0, key.1
+                        ),
                     ));
                 }
             } else if !runtime.sources.contains_key(&field.source) {
@@ -1142,11 +1191,26 @@ impl RestRuntime {
                 let result = match response {
                     Some(response) => {
                         let row = ctx.parent_value.try_downcast_ref::<RestRow>()?;
-                        let metadata = row
-                            .metadata
-                            .as_deref()
-                            .ok_or_else(|| unexpected_response(row.soap))?;
+                        let metadata = || {
+                            row.metadata
+                                .as_deref()
+                                .ok_or_else(|| unexpected_response(row.soap))
+                        };
                         match response {
+                            RestResponseField::SoapHeader { .. } => {
+                                let mut value = RestValue::from(
+                                    row.column(spec.name.node.as_str(), spec.name.node.as_str()),
+                                );
+                                value.soap = true;
+                                Ok(shared.rest.output(
+                                    &shared,
+                                    &ctx,
+                                    state,
+                                    &spec.ty.node,
+                                    value,
+                                    row.relations.clone(),
+                                ))
+                            }
                             RestResponseField::Body => {
                                 shared
                                     .rest
@@ -1154,13 +1218,13 @@ impl RestRuntime {
                                         &shared,
                                         &ctx,
                                         &spec.ty.node,
-                                        (&metadata.body).into(),
+                                        (&metadata()?.body).into(),
                                         None,
                                     )
                                     .await
                             }
                             RestResponseField::Header(name) => header_value(
-                                &metadata.headers,
+                                &metadata()?.headers,
                                 &name,
                                 named(&spec.ty.node),
                                 row.soap,
@@ -1312,21 +1376,25 @@ impl RestRuntime {
             };
             let headers = soap.headers(session, ctx.data_opt::<ClientHeaders>())?;
             let value = if owner == shared.mutation {
-                let (call, headers) = soap.request(headers, argument, render, None)?;
-                let body = call.soap.unwrap().1;
+                let (call, headers) = soap.request(headers, session, argument, render, None)?;
+                let request = &call.soap.unwrap().1;
                 let response = soap
                     .transport()
                     .request_with(
                         Method::POST,
                         &call.uri,
                         &headers,
-                        Some(body),
-                        RequestKind::SoapMutation,
+                        None,
+                        RequestKind::Soap {
+                            request,
+                            retry: false,
+                        },
                     )
                     .await;
                 soap.response(&response, &field.output, None)?.value
             } else {
-                soap.fetch(state, &headers, argument, render).await?
+                soap.fetch(state, &headers, session, argument, render)
+                    .await?
             };
             return match value {
                 Some(value) => {

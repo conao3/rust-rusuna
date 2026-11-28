@@ -1,4 +1,4 @@
-use super::{RequestOverride, SoapVersion, invalid, xml};
+use super::{RequestOverride, invalid, xml};
 use async_graphql::parser::types::{BaseType, Type};
 use rusuna::{RestCatalog, SoapField, Template, TemplatePart, XmlInput};
 use serde_json::Value as Json;
@@ -7,14 +7,12 @@ use std::fmt::Write;
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 
 pub(super) fn body(
-    version: SoapVersion,
     field: &SoapField,
     catalog: &RestCatalog,
     argument: impl Fn(&str) -> async_graphql::Result<Option<Json>>,
     render: impl Fn(&Template) -> async_graphql::Result<Option<String>>,
     mut replacement: Option<RequestOverride<'_>>,
 ) -> async_graphql::Result<String> {
-    let envelope = version.namespace();
     let operation = &field.operation;
     let children_ns = if field.qualified {
         &field.namespace
@@ -22,7 +20,7 @@ pub(super) fn body(
         ""
     };
     let mut writer = Writer {
-        body: format!("<soap:Envelope xmlns:soap=\"{envelope}\"><soap:Body"),
+        body: "<soap:Body".into(),
         namespace: &field.namespace,
         catalog,
         prefix: 0,
@@ -76,7 +74,6 @@ pub(super) fn body(
     if !field.request_bare {
         writer.body.push_str("</soap:Body>");
     }
-    writer.body.push_str("</soap:Envelope>");
     Ok(writer.body)
 }
 

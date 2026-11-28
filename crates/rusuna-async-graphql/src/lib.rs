@@ -36,7 +36,7 @@ mod soap_source;
 
 pub use remote::{ClientHeaders, REMOTE_TIMEOUT, RemoteSchema};
 pub use rest_source::RestSource;
-pub use soap_source::{SoapSource, SoapVersion};
+pub use soap_source::{PasswordType, SoapSource, SoapVersion};
 
 #[cfg(feature = "postgres")]
 pub const HIDDEN_PREFIX: &str = "__rusuna_";

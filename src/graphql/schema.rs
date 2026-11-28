@@ -24,6 +24,7 @@ pub(super) fn directives<'a>(
             "update_permission" => &["role", "columns", "where", "check", "set"],
             "delete_permission" => &["role", "where"],
             "column" | "response_header" => &["name"],
+            "soap_header" => &["name", "namespace"],
             "body" => &[],
             "relation" => &["columns", "references"],
             "remote_relation" => &["schema", "field", "arguments"],

@@ -70,6 +70,7 @@ impl Execution<'_> {
         let value = if let Some(soap) = soap {
             let (call, headers) = soap.request(
                 self.headers.clone(),
+                self.session,
                 |_| unreachable!(),
                 |template| {
                     Ok(

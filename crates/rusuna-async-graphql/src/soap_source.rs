@@ -1,11 +1,15 @@
 use super::*;
-use bytes::Bytes;
 use rusuna_http_client::http::{HeaderMap, HeaderValue, header::CONTENT_TYPE};
+use std::fmt;
 use std::time::Duration;
 
+mod header;
 mod request;
 mod xml;
 
+pub use header::PasswordType;
+pub(super) use header::Request;
+use header::{FixedHeader, Security, UsernameToken};
 pub(super) use xml::{Envelope, Projected};
 
 #[derive(Clone, Copy)]
@@ -23,7 +27,7 @@ pub(super) struct Projection<'a> {
     pub cursor: Option<&'a [String]>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SoapVersion {
     #[default]
     V1_1,
@@ -44,6 +48,19 @@ pub struct SoapSource {
     pub(super) transport: RestSource,
     version: SoapVersion,
     ignore_namespaces: bool,
+    headers: Vec<FixedHeader>,
+    security: Arc<Security>,
+    pub(super) addressing: bool,
+}
+
+impl fmt::Debug for SoapSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SoapSource")
+            .field("version", &self.version)
+            .field("addressing", &self.addressing)
+            .finish_non_exhaustive()
+    }
 }
 
 fn soap_error(error: Error) -> Error {
@@ -59,6 +76,9 @@ impl SoapSource {
             transport: RestSource::endpoint(name.into(), url, true).map_err(soap_error)?,
             version: SoapVersion::default(),
             ignore_namespaces: false,
+            headers: Vec::new(),
+            security: Arc::default(),
+            addressing: false,
         })
     }
 
@@ -88,6 +108,41 @@ impl SoapSource {
     pub fn forward_header(mut self, name: &str) -> Result<Self, Error> {
         self.transport = self.transport.forward_header(name).map_err(soap_error)?;
         Ok(self)
+    }
+
+    pub fn soap_header(mut self, xml: &str) -> Result<Self, Error> {
+        let header = FixedHeader::parse(xml).ok_or_else(|| Error::Soap {
+            name: self.transport.name.clone(),
+            message:
+                "expected one well-formed SOAP header element with session templates in values"
+                    .into(),
+        })?;
+        self.headers.push(header);
+        Ok(self)
+    }
+
+    pub fn username_token(
+        mut self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+        password_type: PasswordType,
+    ) -> Self {
+        Arc::make_mut(&mut self.security).token = Some(UsernameToken {
+            username: username.into(),
+            password: password.into(),
+            password_type,
+        });
+        self
+    }
+
+    pub fn timestamp(mut self, ttl: Duration) -> Self {
+        Arc::make_mut(&mut self.security).ttl = Some(ttl);
+        self
+    }
+
+    pub fn addressing(mut self, enabled: bool) -> Self {
+        self.addressing = enabled;
+        self
     }
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
@@ -125,15 +180,11 @@ impl SoapSource {
         self
     }
 
-    pub(super) fn request_body(
+    pub(super) fn http_headers(
         &self,
         headers: &mut HeaderMap,
         field: &rusuna::SoapField,
-        catalog: &rusuna::RestCatalog,
-        argument: impl Fn(&str) -> async_graphql::Result<Option<Json>>,
-        render: impl Fn(&rusuna::Template) -> async_graphql::Result<Option<String>>,
-        replacement: Option<RequestOverride<'_>>,
-    ) -> async_graphql::Result<Bytes> {
+    ) -> async_graphql::Result<()> {
         let action = || {
             let action = field.action.replace('\\', "\\\\").replace('"', "\\\"");
             format!("\"{action}\"")
@@ -160,7 +211,33 @@ impl SoapSource {
             }
         };
         headers.insert(CONTENT_TYPE, content_type);
-        Ok(request::body(self.version, field, catalog, argument, render, replacement)?.into())
+        Ok(())
+    }
+
+    pub(super) fn request(
+        &self,
+        field: &rusuna::SoapField,
+        catalog: &rusuna::RestCatalog,
+        session: &rusuna::Session,
+        argument: impl Fn(&str) -> async_graphql::Result<Option<Json>>,
+        render: impl Fn(&rusuna::Template) -> async_graphql::Result<Option<String>>,
+        replacement: Option<RequestOverride<'_>>,
+    ) -> async_graphql::Result<Request> {
+        let mut headers = String::new();
+        for header in &self.headers {
+            header.write(&mut headers, session)?;
+        }
+        let addressing = self
+            .addressing
+            .then(|| Request::addressing(&self.transport.url.to_string(), &field.action))
+            .transpose()?;
+        Ok(Request {
+            version: self.version,
+            headers,
+            addressing,
+            security: self.security.clone(),
+            body: request::body(field, catalog, argument, render, replacement)?,
+        })
     }
 
     pub(super) fn response(
@@ -172,6 +249,7 @@ impl SoapSource {
             projection,
             self.ignore_namespaces,
             self.transport.exposes_error_body(),
+            self.security.password(),
         )
     }
 }
@@ -186,4 +264,12 @@ pub(super) fn failure(reason: &'static str) -> async_graphql::Error {
         "soap-source-error",
     )
     .extend_with(|_, e| e.set("reason", reason))
+}
+
+pub(super) fn redact_password(value: &str, password: &str) -> String {
+    let value = match xml::escape(password) {
+        Ok(escaped) if escaped != password => value.replace(&escaped, "[redacted]"),
+        _ => value.to_owned(),
+    };
+    value.replace(password, "[redacted]")
 }

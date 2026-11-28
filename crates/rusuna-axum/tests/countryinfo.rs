@@ -535,3 +535,52 @@ fn soap_sdl_validates_directives_and_compile_reports_a_soap_field() {
         assert!(rusuna::Schema::from_sdl(sdl).is_err(), "{sdl}");
     }
 }
+
+#[tokio::test]
+async fn soap_password_text_timestamp_and_response_header_work_in_both_versions() {
+    for (version, envelope, must_understand) in [
+        (SoapVersion::V1_1, SOAP11, "1"),
+        (SoapVersion::V1_2, SOAP12, "true"),
+    ] {
+        let (url, calls) = upstream(move |call, _| {
+            assert!(call.body.contains(&format!(r#"soap:mustUnderstand="{must_understand}""#)));
+            assert!(call.body.contains("<wsse:Username>user&lt;</wsse:Username>"));
+            assert!(call.body.contains("#PasswordText\">pass&lt;&amp;</wsse:Password>"));
+            assert!(call.body.contains("<wsu:Timestamp><wsu:Created>"));
+            assert!(call.body.contains("</wsu:Expires></wsu:Timestamp>"));
+            assert!(call.body.contains("<t:Context xmlns:t=\"urn:context\">a&lt;b</t:Context>"));
+            assert!(!call.body.contains("<wsse:Nonce"));
+            xml(StatusCode::OK, format!(
+                "<s:Envelope xmlns:s=\"{envelope}\"><s:Header><Trace xmlns=\"urn:trace\">ok &amp; done</Trace></s:Header>\
+                 <s:Body><ReadResponse xmlns=\"urn:service\"/></s:Body></s:Envelope>"
+            ))
+        }).await;
+        let schema = schema(
+            r#"
+            type Query {
+              read: Metadata @soap(source: "api", operation: "Read", namespace: "urn:service", roles: ["anonymous"])
+            }
+            type Metadata {
+              trace: String @soap_header(name: "Trace", namespace: "urn:trace")
+              missing: String @soap_header(name: "Missing")
+            }
+            "#,
+            |builder| {
+                builder.soap(
+                    SoapSource::new("api", &url)
+                        .unwrap()
+                        .version(version)
+                        .soap_header(r#"<t:Context xmlns:t="urn:context">{{$sample}}</t:Context>"#)
+                        .unwrap()
+                        .username_token("user<", "pass<&", rusuna_async_graphql::PasswordType::Text)
+                        .timestamp(Duration::from_secs(60)),
+                )
+            },
+        );
+        assert_eq!(
+            query(&schema, "{ read { trace missing } }").await,
+            json!({"data": {"read": {"trace": "ok & done", "missing": null}}})
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+}

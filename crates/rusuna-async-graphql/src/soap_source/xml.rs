@@ -266,6 +266,7 @@ fn parse(text: &str) -> Option<Element> {
 pub(crate) struct Envelope {
     version: SoapVersion,
     body: Element,
+    header: Option<Element>,
 }
 
 pub(crate) struct Projected {
@@ -290,12 +291,22 @@ impl Envelope {
         let version = [SoapVersion::V1_1, SoapVersion::V1_2]
             .into_iter()
             .find(|version| root.matches("Envelope", version.namespace(), false))?;
-        let mut bodies = root
-            .children
-            .into_iter()
-            .filter(|child| child.matches("Body", version.namespace(), false));
-        let body = bodies.next()?;
-        bodies.next().is_none().then_some(Self { version, body })
+        let mut body = None;
+        let mut header = None;
+        for child in root.children {
+            if child.matches("Body", version.namespace(), false) {
+                if body.replace(child).is_some() {
+                    return None;
+                }
+            } else if header.is_none() && child.matches("Header", version.namespace(), false) {
+                header = Some(child);
+            }
+        }
+        Some(Self {
+            version,
+            body: body?,
+            header,
+        })
     }
 
     fn fault(&self) -> Option<&Element> {
@@ -311,6 +322,7 @@ impl Envelope {
         fault: &Element,
         field: &rusuna::SoapField,
         expose: bool,
+        password: Option<&str>,
     ) -> async_graphql::Result<Json> {
         let uri = self.version.namespace();
         let (code, subcode, string, detail) = match self.version {
@@ -348,18 +360,26 @@ impl Envelope {
         }) {
             return Ok(Json::Null);
         }
+        let redact = |text: &str| match password {
+            Some(password) => super::redact_password(text, password),
+            None => text.to_owned(),
+        };
         Err(
             coded("the SOAP source returned a fault", "soap-fault").extend_with(|_, e| {
-                let mut fault = BTreeMap::from([(Name::new("code"), Value::from(code))]);
+                let mut fault = BTreeMap::from([(Name::new("code"), Value::from(redact(code)))]);
                 if let Some(subcode) = subcode {
-                    fault.insert(Name::new("subcode"), Value::from(subcode));
+                    fault.insert(Name::new("subcode"), Value::from(redact(subcode)));
                 }
                 if expose {
                     if let Some(string) = string {
-                        fault.insert(Name::new("string"), Value::from(string.text.as_str()));
+                        fault.insert(Name::new("string"), Value::from(redact(&string.text)));
                     }
                     if let Some(detail) = detail {
-                        fault.insert(Name::new("detail"), scalar_value(&detail.json()));
+                        let mut detail = detail.json();
+                        if password.is_some() {
+                            redact_json(&mut detail, &redact);
+                        }
+                        fault.insert(Name::new("detail"), scalar_value(&detail));
                     }
                 }
                 e.set("fault", Value::Object(fault.into_iter().collect()));
@@ -372,6 +392,7 @@ impl Envelope {
         options: super::Projection<'_>,
         ignore: bool,
         expose: bool,
+        password: Option<&str>,
     ) -> async_graphql::Result<Projected> {
         let super::Projection {
             field,
@@ -383,7 +404,7 @@ impl Envelope {
         } = options;
         if let Some(fault) = self.fault() {
             return self
-                .fault_response(fault, field, expose)
+                .fault_response(fault, field, expose, password)
                 .map(Projected::from);
         }
         if field.response_empty {
@@ -401,7 +422,11 @@ impl Envelope {
                 .ok_or_else(|| failure("unexpected-response"))?
         };
         let children_ns = if field.qualified { response_ns } else { "" };
-        let projection = Projection { catalog, ignore };
+        let projection = Projection {
+            catalog,
+            ignore,
+            header: self.header.as_ref(),
+        };
         let (namespace, item, item_namespace) = if field.response_attribute.is_some() {
             (children_ns, None, children_ns)
         } else {
@@ -468,6 +493,7 @@ impl Envelope {
 struct Projection<'a> {
     catalog: &'a rusuna::RestCatalog,
     ignore: bool,
+    header: Option<&'a Element>,
 }
 
 impl<'a> Projection<'a> {
@@ -612,6 +638,28 @@ impl<'a> Projection<'a> {
                         };
                         (field.clone(), value)
                     })
+                    .chain(
+                        self.catalog
+                            .response_fields
+                            .get(name.as_str())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|(field, mapping)| {
+                                let rusuna::RestResponseField::SoapHeader { name, namespace } =
+                                    mapping
+                                else {
+                                    return None;
+                                };
+                                let value = self
+                                    .header
+                                    .and_then(|header| header.child(name, namespace, false))
+                                    .filter(|element| !element.nil)
+                                    .map_or(Json::Null, |element| {
+                                        Json::from(element.text.as_str())
+                                    });
+                                Some((field.clone(), value))
+                            }),
+                    )
                     .collect(),
             );
         }
@@ -631,6 +679,27 @@ impl<'a> Projection<'a> {
             return Json::Null;
         }
         read(element).map_or(Json::Null, |raw| scalar(named(ty), raw))
+    }
+}
+
+fn redact_json(value: &mut Json, redact: &impl Fn(&str) -> String) {
+    match value {
+        Json::String(text) => *text = redact(text),
+        Json::Array(items) => {
+            for item in items {
+                redact_json(item, redact);
+            }
+        }
+        Json::Object(object) => {
+            *object = std::mem::take(object)
+                .into_iter()
+                .map(|(key, mut value)| {
+                    redact_json(&mut value, redact);
+                    (redact(&key), value)
+                })
+                .collect();
+        }
+        _ => {}
     }
 }
 

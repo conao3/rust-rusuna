@@ -41,6 +41,7 @@ pub struct RestColumn {
 pub enum RestResponseField {
     Body,
     Header(String),
+    SoapHeader { name: String, namespace: String },
 }
 
 #[derive(Debug, Clone)]
@@ -670,6 +671,38 @@ pub(super) fn has_source(field: &FieldDefinition) -> bool {
     has_rest(field) || soap::has_soap(field)
 }
 
+fn response_objects<'a>(
+    mut pending: Vec<&'a str>,
+    objects: &'a BTreeMap<String, Positioned<TypeDefinition>>,
+    reachable: &BTreeSet<&str>,
+) -> BTreeSet<&'a str> {
+    let mut result = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if reachable.contains(name) && result.insert(name) {
+            pending.extend(
+                fields(&objects[name].node)
+                    .iter()
+                    .filter(|field| {
+                        !field.node.directives.iter().any(|directive| {
+                            matches!(
+                                directive.node.name.node.as_str(),
+                                "rest"
+                                    | "soap"
+                                    | "relation"
+                                    | "remote_relation"
+                                    | "body"
+                                    | "response_header"
+                                    | "soap_header"
+                            )
+                        })
+                    })
+                    .map(|field| named(&field.node.ty.node)),
+            );
+        }
+    }
+    result
+}
+
 pub(super) fn load(
     query: &str,
     objects: &BTreeMap<String, Positioned<TypeDefinition>>,
@@ -728,37 +761,18 @@ pub(super) fn load(
             );
         }
     }
-    let mut pending: Vec<_> = std::iter::once(query)
-        .chain(mutation.map(|_| "Mutation"))
-        .chain(objects_reached.iter().copied())
-        .chain(tables.iter().copied())
-        .flat_map(|owner| fields(&objects[owner].node))
-        .filter(|f| soap::has_soap(&f.node))
-        .map(|f| named(&f.node.ty.node))
-        .collect();
-    let mut soap_objects = BTreeSet::new();
-    while let Some(name) = pending.pop() {
-        if objects_reached.contains(name) && soap_objects.insert(name) {
-            pending.extend(
-                fields(&objects[name].node)
-                    .iter()
-                    .filter(|f| {
-                        !f.node.directives.iter().any(|d| {
-                            matches!(
-                                d.node.name.node.as_str(),
-                                "rest"
-                                    | "soap"
-                                    | "relation"
-                                    | "remote_relation"
-                                    | "body"
-                                    | "response_header"
-                            )
-                        })
-                    })
-                    .map(|f| named(&f.node.ty.node)),
-            );
-        }
-    }
+    let targets = |is_source: fn(&FieldDefinition) -> bool| {
+        std::iter::once(query)
+            .chain(mutation.map(|_| "Mutation"))
+            .chain(objects_reached.iter().copied())
+            .chain(tables.iter().copied())
+            .flat_map(|owner| fields(&objects[owner].node))
+            .filter(|f| is_source(&f.node))
+            .map(|f| named(&f.node.ty.node))
+            .collect()
+    };
+    let soap_objects = response_objects(targets(soap::has_soap), objects, &objects_reached);
+    let mut rest_objects = None;
     let scalar_output = |name: &str| {
         scalars.contains(name)
             || inputs
@@ -816,6 +830,7 @@ pub(super) fn load(
                             | "aggregate"
                             | "body"
                             | "response_header"
+                            | "soap_header"
                     )
                 }) && matches!(&f.node.ty.node.base, BaseType::Named(name) if scalar_output(name))
             })
@@ -846,6 +861,7 @@ pub(super) fn load(
                         "remote_relation",
                         "body",
                         "response_header",
+                        "soap_header",
                     ]
                 },
             )?;
@@ -917,7 +933,44 @@ pub(super) fn load(
             if !scalar_output(target) && !objects_reached.contains(target) {
                 return Err(error(f.pos, format!("invalid REST output type {target}")));
             }
-            if let Some(directive) = d.get("body").or_else(|| d.get("response_header")) {
+            if let Some(directive) = d.get("soap_header") {
+                if d.len() != 1
+                    || !f.node.arguments.is_empty()
+                    || !f.node.ty.node.nullable
+                    || !matches!(&f.node.ty.node.base, BaseType::Named(name) if name == "String")
+                {
+                    return Err(error(
+                        f.pos,
+                        "@soap_header requires a nullable String field without arguments or other directives",
+                    ));
+                }
+                if !soap_objects.contains(owner)
+                    || rest_objects
+                        .get_or_insert_with(|| {
+                            response_objects(targets(has_rest), objects, &objects_reached)
+                        })
+                        .contains(owner)
+                {
+                    return Err(error(
+                        f.pos,
+                        "@soap_header requires an output type returned only by SOAP",
+                    ));
+                }
+                let header_name = string(directive, "name")?;
+                soap::check_name(&header_name, f.pos)?;
+                let namespace = soap::optional_string(directive, "namespace")?.unwrap_or_default();
+                catalog
+                    .response_fields
+                    .entry(owner.into())
+                    .or_default()
+                    .insert(
+                        name.into(),
+                        RestResponseField::SoapHeader {
+                            name: header_name,
+                            namespace,
+                        },
+                    );
+            } else if let Some(directive) = d.get("body").or_else(|| d.get("response_header")) {
                 if d.len() != 1 || !f.node.arguments.is_empty() {
                     return Err(error(
                         f.pos,
@@ -1072,7 +1125,15 @@ pub(super) fn load(
         for field in fields(&ty.node) {
             if catalog
                 .response_fields
-                .contains_key(named(&field.node.ty.node))
+                .get(named(&field.node.ty.node))
+                .is_some_and(|fields| {
+                    fields.values().any(|field| {
+                        matches!(
+                            field,
+                            RestResponseField::Body | RestResponseField::Header(_)
+                        )
+                    })
+                })
                 && (!matches!(field.node.ty.node.base, BaseType::Named(_))
                     || !catalog
                         .fields

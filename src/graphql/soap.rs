@@ -54,7 +54,7 @@ pub struct XmlInput {
     pub mapping: XmlMapping,
 }
 
-fn optional_string(d: &ConstDirective, key: &str) -> Result<Option<String>, Error> {
+pub(super) fn optional_string(d: &ConstDirective, key: &str) -> Result<Option<String>, Error> {
     match d.get_argument(key) {
         None => Ok(None),
         Some(value) => match &value.node {

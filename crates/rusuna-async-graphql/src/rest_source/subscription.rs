@@ -207,6 +207,7 @@ fn subscribe<'a>(
     let (call, headers) = if let Some(soap) = &soap {
         soap.page_request(
             &headers,
+            session,
             |name| Ok(arguments.get(name).cloned()),
             |template| {
                 Ok(render(template, value, session, Render::Xml)?

@@ -197,6 +197,7 @@ async fn fetch(
             soap.fetch(
                 state,
                 headers,
+                session,
                 |_| unreachable!(),
                 |template| {
                     Ok(render(template, value, session, Render::Xml)?

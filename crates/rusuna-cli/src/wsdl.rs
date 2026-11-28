@@ -44,6 +44,16 @@ pub fn import_wsdl(
             header.push(format!("Skipped {name}: overloaded WSDL operation"));
             continue;
         }
+        if operation.children.iter().any(|direction| {
+            direction
+                .children(port.version.namespace(), "header")
+                .next()
+                .is_some()
+        }) {
+            header.push(format!(
+                "{name} declares SOAP headers. Configure request headers with SoapSource::soap_header."
+            ));
+        }
         let plan = match wsdl.operation(&port, operation, &schemas) {
             Ok(plan) => plan,
             Err(reason) => {

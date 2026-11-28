@@ -1039,8 +1039,8 @@ Send this query to `http://127.0.0.1:3000/graphql`. The public endpoint uses HTT
 - `null_when: {path: [...], equals: "..."}` compares text below the result element. `null_fault: [...]` matches SOAP fault code or subcode local names. Both options apply to nullable fields.
 - Requests escape inserted values and reject characters outside XML 1.0. Responses support UTF-8, UTF-16, ISO-8859-1, and windows-1252. The decoder rejects DOCTYPE and limits element nesting to 128.
 - Faults use the `soap-fault` error code independently of HTTP status. `expose_error_body(true)` includes fault reason and detail. Transport, decoding, and response errors use `soap-source-error`.
-- SOAP queries send POST requests and share the REST retry rules for GET. Within a GraphQL request, queries with the same source, URL, headers, and body share an upstream response. Each mutation field sends a single POST in document order.
-- `schema expand-sdl` preserves `@soap` and `@xml`. `query compile-sql` reports `SoapField` for SOAP queries and mutations.
+- SOAP queries send POST requests and share the REST retry rules for GET. Within a GraphQL request, queries with the same source, URL, HTTP headers, rendered SOAP headers, and body share an upstream response. Each mutation field sends a single POST in document order.
+- `schema expand-sdl` preserves `@soap`, `@xml`, and `@soap_header`. `query compile-sql` reports `SoapField` for SOAP queries and mutations.
 
 ### Filtering, relationships, and subscriptions
 
@@ -1048,7 +1048,26 @@ Use `filter: true` on lists of response objects to add `where`, `order_by`, `lim
 
 SOAP response objects can use `@relation` to read tables and `@remote_relation` to call a remote GraphQL schema. Both SOAP and REST response objects can carry nested `@soap` and `@rest` fields. Use the parent field's GraphQL name in templates and relationship keys. A table field can call SOAP using the scalar columns its role can select, including under aggregate `nodes` and mutation `returning`.
 
-Set `subscribe: true` on a SOAP query root to poll at `SoapSource::poll_interval` (default 1 second). Subscriptions using the same source with matching URLs, HTTP headers, and XML bodies share a poll. Each subscriber receives changes to its selected, filtered, and permitted result. A subscription that selects a table relationship or a field on a table fails at startup.
+Set `subscribe: true` on a SOAP query root to poll at `SoapSource::poll_interval` (default 1 second). Subscriptions using the same source with matching URLs, HTTP headers, rendered SOAP headers, and XML bodies share a poll. Each subscriber receives changes to its selected, filtered, and permitted result. A subscription that selects a table relationship or a field on a table fails at startup.
+
+### SOAP headers and authentication
+
+Call `SoapSource::soap_header(xml)?` once per fixed header element. Supply its namespace declarations in the XML. Use `{{$session-variable}}` in element text or attribute values to insert XML-escaped session data. A missing or null session variable produces a validation error, as it does with `session_header`.
+
+```rust,ignore
+use rusuna_async_graphql::{PasswordType, SoapSource};
+use std::time::Duration;
+
+let source = SoapSource::new("orders", "https://example.com/soap")?
+    .soap_header(r#"<o:Account xmlns:o="urn:orders">{{$account-id}}</o:Account>"#)?
+    .username_token(username, password, PasswordType::Digest)
+    .timestamp(Duration::from_secs(60))
+    .addressing(true);
+```
+
+`username_token` uses the OASIS UsernameToken profile. `PasswordType::Digest` sends a random nonce, a UTC creation time, and the digest for each HTTP attempt. `PasswordType::Text` sends the XML-escaped password. Use an HTTPS endpoint to protect the credentials in transit. `timestamp(ttl)` adds a UTC creation and expiration time in the same `wsse:Security` header. The SOAP version determines the header's `mustUnderstand` value. [OASIS UsernameToken Profile](https://docs.oasis-open.org/wss-m/wss/v1.1.1/os/wss-UsernameTokenProfile-v1.1.1-os.html)
+
+`addressing(true)` sends `To`, `Action`, a fresh UUID `MessageID`, and an anonymous `ReplyTo`. Set a nonempty `action` on every operation using that source. Retries regenerate the nonce, timestamps, and MessageID. Query deduplication, subscription sharing, and pagination loop detection use the stable parts of the request. [WS-Addressing 1.0 SOAP Binding](https://www.w3.org/TR/ws-addr-soap/)
 
 ### Batching, pagination, and response metadata
 
@@ -1059,6 +1078,8 @@ Paginate a query list with `paginate: {cursor: {next: ["Meta", "Next"], element:
 A generated page value replaces the matching entry in an explicit `body`, or the matching XML element in the declared arguments when `body` is omitted. If neither provides a slot, the page element follows the other request elements. For cursor pagination, the first request uses the declared body or argument value. An explicit entry such as `body: {First: "a", After: null, Last: "b"}` omits the cursor in the first request and reserves its position for later pages.
 
 On an object returned directly by `@soap`, `@response_header(name: "x-total-count")` exposes an HTTP header using the same types as REST. Declare `scalar JSON` to use a `JSON` field marked `@body`, which reads the XML-to-JSON value of the element at `result`. In a batch, each object receives the headers from its HTTP response and the raw XML-to-JSON value of its own result element.
+
+On a SOAP-only response type, declare a nullable field such as `trace: String @soap_header(name: "Trace", namespace: "urn:orders")` to read the text of a direct child of the SOAP `Header`. Omitting `namespace` selects an unqualified element. An absent element yields null. Each result object, including nested objects and list elements, receives values from its own SOAP response. For pagination and batching, that means the page or batch that supplied the object.
 
 
 ## REST endpoints
@@ -1619,11 +1640,7 @@ priority when both flags match with equal specificity.
 
 The importer unfolds a wrapped request into arguments and a wrapped response
 with one element into its result. Bare operations expose the bound SOAP body
-parts, including when the binding also declares SOAP headers. Header handling
-requires separate SOAP support. The importer lists RPC and MIME operations in
-the skipped-operation header. XSD types
-are generated as needed for input and output, with distinct mappings when a type
-is used under different element namespaces.
+parts. When the binding declares SOAP headers, the generated comment identifies the operations and points to `SoapSource::soap_header`. Configure the required request headers in Rust. The importer lists RPC and MIME operations in the skipped-operation header. XSD types are generated as needed for input and output, with distinct mappings when a type is used under different element namespaces.
 
 ## Schema and selection values
 
