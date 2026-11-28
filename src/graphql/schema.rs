@@ -39,6 +39,20 @@ pub(super) fn directives<'a>(
             ],
             "native_query" => &["sql", "arguments"],
             "function" => &["name", "schema", "arguments"],
+            "xml" => &["namespace", "item"],
+            "soap" => &[
+                "source",
+                "operation",
+                "namespace",
+                "action",
+                "body",
+                "elements",
+                "response",
+                "result",
+                "null_when",
+                "null_fault",
+                "roles",
+            ],
             "rest" => &[
                 "source",
                 "method",
@@ -358,6 +372,25 @@ fn render_type(keyword: &str, name: &str, fields: String) -> String {
     }
 }
 
+fn render_source_type(name: &str, fields: String, rest: &crate::RestCatalog) -> String {
+    let mut declaration = name.to_owned();
+    if let Some(xml) = rest.xml_type(name) {
+        declaration.push_str(" @xml");
+        let arguments = [("namespace", &xml.namespace), ("item", &xml.item)]
+            .into_iter()
+            .filter_map(|(name, value)| {
+                value
+                    .as_ref()
+                    .map(|value| format!("{name}: {}", ConstValue::String(value.clone())))
+            })
+            .collect::<Vec<_>>();
+        if !arguments.is_empty() {
+            declaration.push_str(&format!("({})", arguments.join(", ")));
+        }
+    }
+    render_type("type", &declaration, fields)
+}
+
 pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
     bounded(sdl)?;
     let document = parse_schema(sdl).map_err(syntax)?;
@@ -517,8 +550,7 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
         if rest.objects.contains_key(name) {
             defs.insert(
                 name.clone(),
-                render_type(
-                    "type",
+                render_source_type(
                     name,
                     o.fields
                         .iter()
@@ -539,6 +571,7 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
                             format!("  {field}{}: {ty}\n", args(&relation.target, []))
                         })
                         .collect(),
+                    &rest,
                 ),
             );
             continue;
@@ -655,7 +688,7 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
             if field.starts_with("__")
                 || (!root && ["_and", "_or", "_not"].contains(&field.as_str()))
                 || !fields.insert(field.clone())
-                || (!rest::has_rest(&f.node) && !f.node.arguments.is_empty())
+                || (!rest::has_source(&f.node) && !f.node.arguments.is_empty())
             {
                 return Err(error(
                     f.pos,
@@ -1221,14 +1254,14 @@ pub(super) fn for_role(
                 }
             }
             TypeKind::Enum(enumeration) => rendered.push(render_enum(name, enumeration)),
-            TypeKind::Object(object) => rendered.push(render_type(
-                "type",
+            TypeKind::Object(object) => rendered.push(render_source_type(
                 name,
                 object
                     .fields
                     .iter()
                     .map(|f| render_field(&f.node))
                     .collect(),
+                rest,
             )),
             TypeKind::InputObject(input) => {
                 rendered.push(render_type("input", name, render_input_fields(input)))

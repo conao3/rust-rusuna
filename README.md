@@ -1002,6 +1002,40 @@ selected result after filtering and permissions. REST-to-REST fields and
 `@remote_relation` fields resolve on every poll. Selecting a REST-to-table
 relationship or a table-to-REST field fails at subscription startup.
 
+## SOAP data sources
+
+Use `@soap` on query fields and on fields of SOAP response objects. Register each endpoint with `Builder::soap(SoapSource::new(name, url)?)`. SOAP and REST can use the same source name in one schema. Both adapters work with `--no-default-features`.
+
+The [CountryInfoService schema](crates/rusuna-axum/examples/countryinfo.graphql) shows both a query root and a nested operation. Run the example with SOAP 1.1 or pass `1.2` for SOAP 1.2.
+
+```sh
+cargo run -p rusuna-axum --no-default-features --example countryinfo -- 127.0.0.1:3000 1.1
+```
+
+Send this query to `http://127.0.0.1:3000/graphql`. The public endpoint uses HTTP.
+
+```graphql
+{
+  continents { code name }
+  japan: country(code: "JP") {
+    code
+    name
+    languages { code name }
+    currency { name }
+  }
+  unknown: country(code: "ZZ") { code }
+}
+```
+
+- `operation` and `namespace` name the XML operation. `action` sets the quoted SOAP 1.1 `SOAPAction` header or the SOAP 1.2 content type parameter. An empty action is the default.
+- The request sends child elements in the order written in `body` or, when omitted, in argument declaration order. Body templates can reference field arguments, parent scalar fields on nested calls, and session variables. `@column(name:)` renames an argument's element. Child elements inherit the operation namespace with `elements: QUALIFIED` or use the empty namespace with `elements: UNQUALIFIED`.
+- `response` defaults to `<operation>Response`. `result` follows a path within that element. Output fields use their GraphQL name or `@column(name:)` as the XML local name. `@xml(namespace:)` on a field or output object overrides the namespace. Use `ignore_namespaces(true)` for services that vary the application namespaces.
+- Repeated elements map to lists, including a single matching element or an empty list. `@xml(item:)` names the entries within a list wrapper. XML scalar values are decoded according to their SDL types. `JSON` maps child elements to keys, repeated children to arrays, and attributes to keys prefixed with `@`.
+- `null_when: {path: [...], equals: "..."}` compares text below the result element. `null_fault: [...]` matches SOAP fault code or subcode local names. Both options apply to nullable fields.
+- Requests escape inserted values and reject characters outside XML 1.0. Responses support UTF-8, UTF-16, ISO-8859-1, and windows-1252. The decoder rejects DOCTYPE and limits element nesting to 128.
+- Faults use the `soap-fault` error code independently of HTTP status. `expose_error_body(true)` includes fault reason and detail. Transport, decoding, and response errors use `soap-source-error`.
+- SOAP queries send POST requests and share the REST retry rules for GET. Within a GraphQL request, calls with the same source, URL, headers, and body share the upstream response. `schema expand-sdl` preserves `@soap` and `@xml`, and `query compile-sql` reports `SoapField`.
+
 ## REST endpoints
 
 `rusuna_axum::rest` serves named GraphQL documents as REST routes, like Hasura's RESTified

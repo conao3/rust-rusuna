@@ -32,6 +32,7 @@ pub use graphql::rest::{
     RestPaginationMode, RestPermission, RestRelation, RestRemoteRelation, RestResponseField,
     Template, TemplatePart,
 };
+pub use graphql::soap::{SoapField, SoapNullWhen, XmlMapping};
 pub use graphql::{CompiledField, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_DEPTH, RestRelationQuery};
 
 use compiler::model;
@@ -523,6 +524,9 @@ pub enum Error {
     UnknownType {
         name: String,
     },
+    SoapField {
+        field: String,
+    },
     RestField {
         field: String,
     },
@@ -603,6 +607,9 @@ impl fmt::Display for Error {
                     f,
                     "the statement or function of `{table}` is invalid: {message}"
                 )
+            }
+            Self::SoapField { field } => {
+                write!(f, "SOAP field {field} must be executed by an HTTP adapter")
             }
             Self::RestField { field } => {
                 write!(f, "the REST root field `{field}` has no SQL statement")
@@ -800,16 +807,18 @@ impl Schema {
         if let Some((target, values)) = &root.primary_key {
             return mutation::compile_primary(self, target, values, &root.fields, session);
         }
-        if !self.rest.fields.is_empty()
-            && self.document.as_ref().is_some_and(|document| {
-                self.rest
-                    .fields
-                    .contains_key(&(document.query.clone(), root.name.clone()))
-            })
-        {
-            return Err(Error::RestField {
-                field: root.name.clone(),
-            });
+        if let Some(document) = &self.document {
+            let key = (document.query.clone(), root.name.clone());
+            if self.rest.soap_field(&key).is_some() {
+                return Err(Error::SoapField {
+                    field: root.name.clone(),
+                });
+            }
+            if self.rest.fields.contains_key(&key) {
+                return Err(Error::RestField {
+                    field: root.name.clone(),
+                });
+            }
         }
         let root = selection_model(root, 0)?;
         match model::run(self.model.clone(), session_model(session), root) {

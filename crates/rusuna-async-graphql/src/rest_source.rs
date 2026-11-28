@@ -1,8 +1,10 @@
+use super::soap_source::{self, Envelope};
 use super::*;
 use async_graphql::extensions::{NextResolve, NextSubscribe, ResolveInfo};
 use async_graphql::parser::types::InputObjectType;
 use async_graphql::{PathSegment, QueryPathNode};
 use async_graphql_value::Value as InputSyntax;
+use bytes::Bytes;
 use futures_util::{StreamExt, stream::BoxStream};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rusuna::{BodyTemplate, RestField, RestMethod, RestResponseField, Template, TemplatePart};
@@ -54,14 +56,17 @@ pub struct RestSource {
 
 impl RestSource {
     pub fn new(name: impl Into<String>, url: &str) -> Result<Self, Error> {
-        let name = name.into();
+        Self::endpoint(name.into(), url, false)
+    }
+
+    pub(super) fn endpoint(name: String, url: &str, soap: bool) -> Result<Self, Error> {
         let uri: Uri = url
             .parse()
             .map_err(|_| source_error(&name, "invalid base URL"))?;
         if name.is_empty()
             || !matches!(uri.scheme_str(), Some("http" | "https"))
             || uri.host().is_none_or(str::is_empty)
-            || uri.query().is_some()
+            || (!soap && uri.query().is_some())
             || url.contains('#')
             || uri
                 .authority()
@@ -188,6 +193,10 @@ impl RestSource {
         self
     }
 
+    pub(super) fn exposes_error_body(&self) -> bool {
+        self.expose_error_body
+    }
+
     fn headers(
         &self,
         session: &rusuna::Session,
@@ -269,10 +278,22 @@ impl RestSource {
         method: Method,
         uri: &Uri,
         headers: &HeaderMap,
-        mut body: Option<Vec<u8>>,
+        body: Option<Vec<u8>>,
+    ) -> Upstream {
+        self.request_with(method, uri, headers, body.map(Bytes::from), false)
+            .await
+    }
+
+    async fn request_with(
+        &self,
+        method: Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+        body: Option<Bytes>,
+        soap: bool,
     ) -> Upstream {
         use rusuna_http_client::Error as HttpError;
-        let (times, delay) = if method == Method::GET {
+        let (times, delay) = if soap || method == Method::GET {
             self.retry
         } else {
             (0, Duration::ZERO)
@@ -286,15 +307,20 @@ impl RestSource {
                 .expect("REST source semaphore is open");
             let response = self
                 .client
-                .request(
-                    method.clone(),
-                    uri,
-                    headers,
-                    body.take().map(Into::into),
-                    self.limits,
-                )
+                .request(method.clone(), uri, headers, body.clone(), self.limits)
                 .await;
             drop(permit);
+            let envelope = if soap {
+                response
+                    .as_ref()
+                    .ok()
+                    .and_then(|response| Envelope::parse(&response.body, &response.headers))
+            } else {
+                None
+            };
+            if envelope.as_ref().is_some_and(Envelope::is_fault) {
+                return Upstream::Soap(envelope.unwrap());
+            }
             let retryable = match &response {
                 Ok(response) => matches!(response.status.as_u16(), 429 | 502 | 503 | 504),
                 Err(error) => matches!(error, HttpError::Connection(_)),
@@ -329,6 +355,9 @@ impl RestSource {
                         body
                     },
                 },
+                Ok(_) if soap => {
+                    envelope.map_or(Upstream::Failed("unexpected-response"), Upstream::Soap)
+                }
                 Ok(response)
                     if response.status == StatusCode::NO_CONTENT || response.body.is_empty() =>
                 {
@@ -355,6 +384,13 @@ fn source_error(name: &str, message: &str) -> Error {
     }
 }
 
+fn soap_source_error(name: &str, message: &str) -> Error {
+    Error::Soap {
+        name: name.into(),
+        message: message.into(),
+    }
+}
+
 fn invalid(message: impl Into<String>) -> async_graphql::Error {
     coded(message, "validation-failed")
 }
@@ -364,6 +400,7 @@ enum Render {
     Path,
     Query,
     Header,
+    Xml,
 }
 
 fn render(
@@ -396,6 +433,10 @@ fn render(
                 utf8_percent_encode(&text, ENCODE).to_string()
             }
             (Render::Header, Json::Null) => return Err(invalid("a session header value is null")),
+            (Render::Xml, Json::Null) if template.0.len() == 1 => {
+                return Ok(Vec::new());
+            }
+            (Render::Xml, Json::Null) => String::new(),
             (Render::Query, Json::Null) => {
                 has_null = true;
                 String::new()
@@ -515,6 +556,7 @@ struct Call {
     table: Option<TableCall>,
     uri: Uri,
     headers: Vec<(HeaderName, Vec<HeaderValue>)>,
+    soap: Option<(String, Bytes)>,
 }
 
 impl Call {
@@ -527,6 +569,7 @@ impl Call {
             max_retry_delay: source.max_retry_delay,
             table,
             uri,
+            soap: None,
             headers: keys
                 .into_iter()
                 .map(|name| {
@@ -541,6 +584,7 @@ impl Call {
 }
 
 enum Upstream {
+    Soap(Envelope),
     Json {
         value: Json,
         headers: Arc<HeaderMap>,
@@ -566,12 +610,19 @@ fn failure(reason: &'static str) -> async_graphql::Error {
     .extend_with(|_, e| e.set("reason", reason))
 }
 
-fn status_error(status: StatusCode, body: Option<&str>) -> async_graphql::Error {
-    coded(
-        "the REST source returned an unsuccessful status",
-        "rest-source-error",
-    )
-    .extend_with(|_, e| {
+fn status_error(status: StatusCode, body: Option<&str>, soap: bool) -> async_graphql::Error {
+    let (message, code) = if soap {
+        (
+            "the SOAP source returned an unsuccessful status",
+            "soap-source-error",
+        )
+    } else {
+        (
+            "the REST source returned an unsuccessful status",
+            "rest-source-error",
+        )
+    };
+    coded(message, code).extend_with(|_, e| {
         let mut http = BTreeMap::from([(Name::new("status"), Value::from(status.as_u16()))]);
         if let Some(body) = body {
             http.insert(Name::new("body"), Value::from(body));
@@ -601,9 +652,17 @@ async fn get(
     uri: &Uri,
     headers: &HeaderMap,
 ) -> Arc<Upstream> {
+    cached_call(calls, key, source.request(Method::GET, uri, headers, None)).await
+}
+
+async fn cached_call(
+    calls: &Mutex<Calls>,
+    key: Call,
+    request: impl Future<Output = Upstream>,
+) -> Arc<Upstream> {
     let cached = calls.lock().await.entry(key).or_default().clone();
     cached
-        .get_or_init(async || Arc::new(source.request(Method::GET, uri, headers, None).await))
+        .get_or_init(async || Arc::new(request.await))
         .await
         .clone()
 }
@@ -637,6 +696,7 @@ struct ResponseMetadata {
 struct RestValue<'a> {
     value: Cow<'a, Json>,
     metadata: Option<Arc<ResponseMetadata>>,
+    soap: bool,
 }
 
 impl<'a> RestValue<'a> {
@@ -646,7 +706,11 @@ impl<'a> RestValue<'a> {
         } else {
             value
         };
-        Self { value, metadata }
+        Self {
+            value,
+            metadata,
+            soap: false,
+        }
     }
 
     #[cfg(feature = "postgres")]
@@ -654,6 +718,7 @@ impl<'a> RestValue<'a> {
         RestValue {
             value: Cow::Owned(self.value.into_owned()),
             metadata: self.metadata,
+            soap: self.soap,
         }
     }
 
@@ -662,6 +727,7 @@ impl<'a> RestValue<'a> {
         RestValue {
             value: Cow::Borrowed(&self.value),
             metadata: self.metadata.clone(),
+            soap: self.soap,
         }
     }
 }
@@ -712,9 +778,11 @@ fn response_json<'a>(
         Upstream::Http { status, body } => Err(status_error(
             *status,
             source.expose_error_body.then_some(body.as_str()),
+            false,
         )),
         Upstream::Failed(reason) => Err(failure(reason)),
         Upstream::InvalidHeader => Err(invalid("invalid REST request header")),
+        Upstream::Soap(_) => unreachable!(),
         Upstream::Json {
             value: body,
             headers,
@@ -866,6 +934,7 @@ fn path_key(path: Option<&QueryPathNode<'_>>) -> String {
 #[derive(Default)]
 pub(super) struct RestRuntime {
     sources: BTreeMap<String, RestSource>,
+    soap_sources: BTreeMap<String, SoapSource>,
     inputs: BTreeMap<String, InputObjectType>,
     enums: BTreeMap<String, BTreeSet<String>>,
     remote_relations: BTreeMap<(String, String), remote::Relation>,
@@ -877,12 +946,22 @@ struct RestRow {
     value: Json,
     metadata: Option<Arc<ResponseMetadata>>,
     relations: Arc<relation::Outcomes>,
+    soap: bool,
+}
+
+impl RestRow {
+    fn column(&self, field: &str, key: &str) -> &Json {
+        self.value
+            .get(if self.soap { field } else { key })
+            .unwrap_or(&Json::Null)
+    }
 }
 
 impl RestRuntime {
     pub(super) fn new(
         schema: &rusuna::Schema,
         sources: Vec<RestSource>,
+        soap_sources: Vec<SoapSource>,
         types: &BTreeMap<String, TypeKind>,
         remote_relations: BTreeMap<(String, String), remote::Relation>,
     ) -> Result<Self, Error> {
@@ -896,8 +975,21 @@ impl RestRuntime {
                 return Err(source_error(&name, "source name is repeated"));
             }
         }
-        for field in schema.rest_catalog().fields.values() {
-            if !runtime.sources.contains_key(&field.source) {
+        for source in soap_sources {
+            let name = source.transport.name.clone();
+            if runtime.soap_sources.insert(name.clone(), source).is_some() {
+                return Err(soap_source_error(&name, "source name is repeated"));
+            }
+        }
+        for (key, field) in &schema.rest_catalog().fields {
+            if schema.rest_catalog().soap_field(key).is_some() {
+                if !runtime.soap_sources.contains_key(&field.source) {
+                    return Err(soap_source_error(
+                        &field.source,
+                        "source is referenced in SDL and needs Builder::soap",
+                    ));
+                }
+            } else if !runtime.sources.contains_key(&field.source) {
                 return Err(source_error(
                     &field.source,
                     "source is referenced in SDL and needs Builder::rest",
@@ -923,7 +1015,8 @@ impl RestRuntime {
     ) -> Option<Field> {
         let catalog = shared.schema.rest_catalog();
         let name = definition.name.node.to_string();
-        let call = catalog.fields.get(&(owner.into(), name.clone()));
+        let field_key = (owner.into(), name.clone());
+        let call = catalog.fields.get(&field_key);
         let key = catalog.objects.get(owner).and_then(|keys| keys.get(&name));
         #[cfg(feature = "postgres")]
         let relation = catalog
@@ -947,7 +1040,8 @@ impl RestRuntime {
         }
         #[cfg(feature = "postgres")]
         let table = call.is_some_and(|call| call.table_columns.is_some());
-        let mutation = call.is_some_and(|call| call.method != RestMethod::Get);
+        let mutation = call.is_some_and(|call| call.method != RestMethod::Get)
+            && catalog.soap_field(&field_key).is_none();
         let shared = shared.clone();
         let owner = owner.to_string();
         let spec = Arc::new(definition.clone());
@@ -985,12 +1079,14 @@ impl RestRuntime {
                 }
                 if let Some(key) = key {
                     let row = ctx.parent_value.try_downcast_ref::<RestRow>()?;
+                    let mut value = RestValue::from(row.column(spec.name.node.as_str(), &key.key));
+                    value.soap = row.soap;
                     return Ok(shared.rest.output(
                         &shared,
                         &ctx,
                         state,
                         &spec.ty.node,
-                        row.value.get(&key.key).unwrap_or(&Json::Null).into(),
+                        value,
                         row.relations.clone(),
                     ));
                 }
@@ -1104,36 +1200,97 @@ impl RestRuntime {
         transaction_state: Option<&mut State>,
     ) -> async_graphql::Result<Option<FieldValue<'static>>> {
         let catalog = shared.schema.rest_catalog();
-        let field = &catalog.fields[&(owner.into(), definition.name.node.to_string())];
-        let source = &self.sources[&field.source];
+        let field_key = (owner.into(), definition.name.node.to_string());
+        let field = &catalog.fields[&field_key];
         let session = session(&shared.role, ctx)?;
         let plan = filter::Plan::new(shared, ctx, field, session)?;
+        let soap = catalog.soap_field(&field_key);
         let value = |name: &str| {
-            if let Some(keys) = catalog.objects.get(owner) {
-                let column = &keys[name];
+            let argument = definition
+                .arguments
+                .iter()
+                .find(|arg| arg.node.name.node == name);
+            if soap.is_some()
+                && let Some(argument) = argument
+            {
+                return Ok(self
+                    .argument_value(ctx, state, &argument.node)?
+                    .unwrap_or(Json::Null));
+            }
+            if let Some(column) = catalog.objects.get(owner).and_then(|keys| keys.get(name)) {
                 let value = ctx
                     .parent_value
                     .downcast_ref::<RestRow>()
-                    .and_then(|parent| parent.value.get(&column.key))
+                    .map(|parent| parent.column(name, &column.key))
                     .unwrap_or(&Json::Null);
                 if value.is_null() {
                     return Ok(Json::Null);
                 }
+                let unexpected = || {
+                    if soap.is_some() {
+                        soap_source::failure("unexpected-response")
+                    } else {
+                        unexpected()
+                    }
+                };
                 return self
                     .scalar(named(&column.ty), value)
                     .ok_or_else(unexpected)?
                     .into_json()
                     .map_err(|_| unexpected());
             }
-            let argument = definition
-                .arguments
-                .iter()
-                .find(|arg| arg.node.name.node == name)
-                .unwrap();
+            let argument = argument.unwrap();
             Ok(self
                 .argument_value(ctx, state, &argument.node)?
                 .unwrap_or(Json::Null))
         };
+        if let Some(soap) = soap {
+            let source = &self.soap_sources[&field.source];
+            let transport = &source.transport;
+            let mut headers = transport.headers(session, ctx.data_opt::<ClientHeaders>())?;
+            let body = source.request_body(&mut headers, soap, |template| {
+                Ok(render(template, value, session, Render::Xml)?
+                    .into_iter()
+                    .next())
+            })?;
+            let uri = &transport.url;
+            let mut key = Call::new(transport, uri.clone(), &headers, None);
+            key.soap = Some((field.source.clone(), body.clone()));
+            let calls = state.calls.lock().unwrap().clone();
+            let response = cached_call(
+                &calls,
+                key,
+                transport.request_with(Method::POST, uri, &headers, Some(body), true),
+            )
+            .await;
+            let json = match response.as_ref() {
+                Upstream::Soap(envelope) => source.response(
+                    envelope,
+                    soap,
+                    &field.output,
+                    catalog.xml_field(&field_key),
+                    catalog,
+                )?,
+                Upstream::Failed(reason) => return Err(soap_source::failure(reason)),
+                Upstream::Http { status, body } => {
+                    return Err(status_error(
+                        *status,
+                        transport.exposes_error_body().then_some(body.as_str()),
+                        true,
+                    ));
+                }
+                Upstream::InvalidHeader => {
+                    return Err(soap_source::invalid("invalid SOAP request header"));
+                }
+                Upstream::Empty | Upstream::Json { .. } => unreachable!(),
+            };
+            let mut value = RestValue::from(json);
+            value.soap = true;
+            return self
+                .complete_call(shared, ctx, plan, value, transaction_state)
+                .await;
+        }
+        let source = &self.sources[&field.source];
         let uri = source.uri(field, value, session, &[])?;
         let mut headers = source.headers(session, ctx.data_opt::<ClientHeaders>())?;
         let upstream;
@@ -1420,6 +1577,7 @@ impl RestRuntime {
             indices: Vec::new(),
             relations,
             metadata: value.metadata,
+            soap: value.soap,
         };
         match output.convert(ty, &value.value) {
             Ok(value) => value,
@@ -1439,15 +1597,24 @@ struct Output<'a, 'ctx> {
     indices: Vec<usize>,
     relations: Arc<relation::Outcomes>,
     metadata: Option<Arc<ResponseMetadata>>,
+    soap: bool,
 }
 
 impl Output<'_, '_> {
+    fn unexpected(&self) -> async_graphql::Error {
+        if self.soap {
+            soap_source::failure("unexpected-response")
+        } else {
+            unexpected()
+        }
+    }
+
     fn convert(&mut self, ty: &Type, value: &Json) -> Result<Option<FieldValue<'static>>, ()> {
         let converted = if value.is_null() {
             if ty.nullable {
                 return Ok(None);
             }
-            Err(unexpected())
+            Err(self.unexpected())
         } else {
             match &ty.base {
                 BaseType::Named(name) => self.named(name, value),
@@ -1477,7 +1644,7 @@ impl Output<'_, '_> {
                         }
                         return Ok(Some(FieldValue::list(values)));
                     }
-                    Err(unexpected())
+                    Err(self.unexpected())
                 }
             }
         };
@@ -1499,14 +1666,15 @@ impl Output<'_, '_> {
                         value: value.clone(),
                         metadata: self.metadata.clone(),
                         relations: self.relations.clone(),
+                        soap: self.soap,
                     })
                 })
-                .ok_or_else(unexpected);
+                .ok_or_else(|| self.unexpected());
         }
         self.rest
             .scalar(name, value)
             .map(FieldValue::value)
-            .ok_or_else(unexpected)
+            .ok_or_else(|| self.unexpected())
     }
 }
 

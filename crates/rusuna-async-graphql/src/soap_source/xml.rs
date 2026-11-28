@@ -1,0 +1,484 @@
+use super::*;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::name::ResolveResult;
+use quick_xml::{NsReader, Reader, XmlVersion};
+use rusuna_http_client::http::HeaderMap;
+use std::borrow::Cow;
+
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+const MAX_DEPTH: usize = 128;
+
+fn xml_char(c: char) -> bool {
+    matches!(c, '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+}
+
+pub(super) fn escape(value: &str) -> async_graphql::Result<String> {
+    if !value.chars().all(xml_char) {
+        return Err(invalid(
+            "the SOAP request contains a character outside XML 1.0",
+        ));
+    }
+    Ok(quick_xml::escape::escape(value)
+        .replace('\r', "&#13;")
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;"))
+}
+
+fn decode<'a>(data: &'a [u8], headers: &HeaderMap) -> Option<Cow<'a, str>> {
+    use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
+
+    if let Some((encoding, size)) = Encoding::for_bom(data) {
+        return encoding.decode_without_bom_handling_and_without_replacement(&data[size..]);
+    }
+    match data {
+        [0, b'<', ..] => return UTF_16BE.decode_without_bom_handling_and_without_replacement(data),
+        [b'<', 0, ..] => return UTF_16LE.decode_without_bom_handling_and_without_replacement(data),
+        _ => {}
+    }
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok());
+    let mut reader = Reader::from_reader(data);
+    let declaration = match reader.read_event() {
+        Ok(Event::Decl(declaration)) => declaration
+            .encoding()
+            .transpose()
+            .ok()?
+            .map(Cow::into_owned),
+        _ => None,
+    };
+    let encoding = content_type
+        .as_ref()
+        .and_then(|value| value.get_param(mime::CHARSET))
+        .map(|value| value.as_str())
+        .or(declaration.as_deref())
+        .unwrap_or("utf-8");
+    let encoding = encoding.to_ascii_lowercase();
+    match encoding.as_str() {
+        "utf-8" => UTF_8.decode_without_bom_handling_and_without_replacement(data),
+        "utf-16le" => UTF_16LE.decode_without_bom_handling_and_without_replacement(data),
+        "utf-16" | "utf-16be" => UTF_16BE.decode_without_bom_handling_and_without_replacement(data),
+        "iso-8859-1" => Some(Cow::Owned(
+            data.iter().map(|&byte| char::from(byte)).collect(),
+        )),
+        "windows-1252" => WINDOWS_1252.decode_without_bom_handling_and_without_replacement(data),
+        _ => None,
+    }
+}
+
+struct Element {
+    name: String,
+    namespace: String,
+    attributes: Vec<(String, String)>,
+    nil: bool,
+    children: Vec<Self>,
+    text: String,
+}
+
+impl Element {
+    fn new(start: &BytesStart<'_>, reader: &NsReader<&[u8]>) -> Option<Self> {
+        let (ns, name) = reader.resolver().resolve_element(start.name());
+        let mut element = Self {
+            name: name.as_ref().to_owned(),
+            namespace: namespace(ns)?,
+            attributes: Vec::new(),
+            nil: false,
+            children: Vec::new(),
+            text: String::new(),
+        };
+        for attribute in start.attributes() {
+            let attribute = attribute.ok()?;
+            let value = attribute.normalized_value(XmlVersion::Implicit1_0).ok()?;
+            if !value.chars().all(xml_char) {
+                return None;
+            }
+            if attribute.key.as_namespace_binding().is_some() {
+                continue;
+            }
+            let (ns, name) = reader.resolver().resolve_attribute(attribute.key);
+            let ns = namespace(ns)?;
+            let name = name.as_ref();
+            element.nil |= ns == XSI && name == "nil" && matches!(value.trim(), "true" | "1");
+            element
+                .attributes
+                .push((format!("@{name}"), value.into_owned()));
+        }
+        Some(element)
+    }
+
+    fn matches(&self, name: &str, namespace: &str, ignore: bool) -> bool {
+        self.name == name && (ignore || self.namespace == namespace)
+    }
+
+    fn child(&self, name: &str, namespace: &str, ignore: bool) -> Option<&Self> {
+        self.children
+            .iter()
+            .find(|child| child.matches(name, namespace, ignore))
+    }
+
+    fn follow(&self, path: &[String], namespace: &str, ignore: bool) -> Option<&Self> {
+        path.iter()
+            .try_fold(self, |parent, name| parent.child(name, namespace, ignore))
+    }
+
+    fn json(&self) -> Json {
+        if self.nil {
+            return Json::Null;
+        }
+        if self.children.is_empty() && self.attributes.is_empty() {
+            return Json::String(self.text.clone());
+        }
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for child in &self.children {
+            children
+                .entry(child.name.clone())
+                .or_default()
+                .push(child.json());
+        }
+        Json::Object(
+            self.attributes
+                .iter()
+                .map(|(name, value)| (name.clone(), Json::String(value.clone())))
+                .chain(children.into_iter().map(|(name, mut values)| {
+                    let value = if values.len() == 1 {
+                        values.pop().unwrap()
+                    } else {
+                        Json::Array(values)
+                    };
+                    (name, value)
+                }))
+                .collect(),
+        )
+    }
+}
+
+fn namespace(resolved: ResolveResult<'_>) -> Option<String> {
+    match resolved {
+        ResolveResult::Unbound => Some(String::new()),
+        ResolveResult::Bound(uri) => {
+            let uri = quick_xml::escape::unescape(uri.as_ref()).ok()?;
+            uri.chars().all(xml_char).then(|| uri.into_owned())
+        }
+        ResolveResult::Unknown(_) => None,
+    }
+}
+
+fn parse(text: &str) -> Option<Element> {
+    if !text.chars().all(xml_char) {
+        return None;
+    }
+    let mut reader = NsReader::from_str(text);
+    reader.config_mut().enable_all_checks(true);
+    reader.config_mut().expand_empty_elements = true;
+    let mut root = None;
+    let mut stack = Vec::<Element>::new();
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(start) if stack.len() < MAX_DEPTH && root.is_none() => {
+                stack.push(Element::new(&start, &reader)?);
+            }
+            Event::End(_) => {
+                let element = stack.pop()?;
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(element);
+                } else {
+                    root = Some(element);
+                }
+            }
+            Event::Text(text) => {
+                let text = text.xml10_content();
+                if let Some(element) = stack.last_mut() {
+                    if text.contains("]]>") {
+                        return None;
+                    }
+                    element.text.push_str(&text);
+                } else if !text
+                    .bytes()
+                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+                {
+                    return None;
+                }
+            }
+            Event::CData(text) => stack.last_mut()?.text.push_str(&text.xml10_content()),
+            Event::GeneralRef(reference) => {
+                let text = reference.xml10_content();
+                let value = reference
+                    .resolve_char_ref()
+                    .ok()?
+                    .or_else(|| match text.as_ref() {
+                        "amp" => Some('&'),
+                        "lt" => Some('<'),
+                        "gt" => Some('>'),
+                        "apos" => Some('\''),
+                        "quot" => Some('"'),
+                        _ => None,
+                    })?;
+                stack.last_mut()?.text.push(value);
+                if !xml_char(value) {
+                    return None;
+                }
+            }
+            Event::Decl(declaration)
+                if stack.is_empty()
+                    && root.is_none()
+                    && reader.buffer_position() as usize == declaration.len() + 4
+                    && declaration.version().ok()?.as_ref() == "1.0" => {}
+            Event::Comment(_) | Event::PI(_) => {}
+            Event::Eof if stack.is_empty() => return root,
+            _ => return None,
+        }
+    }
+}
+
+pub(crate) struct Envelope {
+    version: SoapVersion,
+    body: Element,
+}
+
+impl Envelope {
+    pub(crate) fn parse(bytes: &[u8], headers: &HeaderMap) -> Option<Self> {
+        let root = parse(&decode(bytes, headers)?)?;
+        let version = [SoapVersion::V1_1, SoapVersion::V1_2]
+            .into_iter()
+            .find(|version| root.matches("Envelope", version.namespace(), false))?;
+        let mut bodies = root
+            .children
+            .into_iter()
+            .filter(|child| child.matches("Body", version.namespace(), false));
+        let body = bodies.next()?;
+        bodies.next().is_none().then_some(Self { version, body })
+    }
+
+    fn fault(&self) -> Option<&Element> {
+        self.body.child("Fault", self.version.namespace(), false)
+    }
+
+    pub(crate) fn is_fault(&self) -> bool {
+        self.fault().is_some()
+    }
+
+    fn fault_response(
+        &self,
+        fault: &Element,
+        field: &rusuna::SoapField,
+        expose: bool,
+    ) -> async_graphql::Result<Json> {
+        let uri = self.version.namespace();
+        let (code, subcode, string, detail) = match self.version {
+            SoapVersion::V1_1 => {
+                let child = |name| {
+                    fault
+                        .child(name, "", false)
+                        .or_else(|| fault.child(name, uri, false))
+                };
+                (
+                    child("faultcode"),
+                    None,
+                    child("faultstring"),
+                    child("detail"),
+                )
+            }
+            SoapVersion::V1_2 => {
+                let code = fault.child("Code", uri, false);
+                (
+                    code.and_then(|code| code.child("Value", uri, false)),
+                    code.and_then(|code| code.child("Subcode", uri, false))
+                        .and_then(|code| code.child("Value", uri, false)),
+                    fault
+                        .child("Reason", uri, false)
+                        .and_then(|reason| reason.child("Text", uri, false)),
+                    fault.child("Detail", uri, false),
+                )
+            }
+        };
+        let code = code.map(|code| code.text.trim()).unwrap_or("");
+        let subcode = subcode.map(|code| code.text.trim());
+        if [Some(code), subcode].into_iter().flatten().any(|code| {
+            let name = code.rsplit(':').next().unwrap();
+            field.null_fault.iter().any(|rule| rule == name)
+        }) {
+            return Ok(Json::Null);
+        }
+        Err(
+            coded("the SOAP source returned a fault", "soap-fault").extend_with(|_, e| {
+                let mut fault = BTreeMap::from([(Name::new("code"), Value::from(code))]);
+                if let Some(subcode) = subcode {
+                    fault.insert(Name::new("subcode"), Value::from(subcode));
+                }
+                if expose {
+                    if let Some(string) = string {
+                        fault.insert(Name::new("string"), Value::from(string.text.as_str()));
+                    }
+                    if let Some(detail) = detail {
+                        fault.insert(Name::new("detail"), scalar_value(&detail.json()));
+                    }
+                }
+                e.set("fault", Value::Object(fault.into_iter().collect()));
+            }),
+        )
+    }
+
+    pub(super) fn project(
+        &self,
+        field: &rusuna::SoapField,
+        output: &Type,
+        mapping: Option<&rusuna::XmlMapping>,
+        catalog: &rusuna::RestCatalog,
+        ignore: bool,
+        expose: bool,
+    ) -> async_graphql::Result<Json> {
+        if let Some(fault) = self.fault() {
+            return self.fault_response(fault, field, expose);
+        }
+        let response = self
+            .body
+            .child(&field.response, &field.namespace, ignore)
+            .ok_or_else(|| failure("unexpected-response"))?;
+        let children_ns = if field.qualified {
+            field.namespace.as_str()
+        } else {
+            ""
+        };
+        let projection = Projection { catalog, ignore };
+        let (namespace, item) = projection.mapping(output, mapping, children_ns);
+        let matches: Vec<_> = if let Some((name, path)) = field.result.split_last() {
+            response
+                .follow(path, children_ns, ignore)
+                .into_iter()
+                .flat_map(|parent| parent.children.iter())
+                .filter(|child| child.matches(name, namespace, ignore))
+                .collect()
+        } else {
+            vec![response]
+        };
+        if let (Some(rule), Some(result)) = (&field.null_when, matches.first())
+            && result
+                .follow(&rule.path, namespace, ignore)
+                .is_some_and(|value| !value.nil && value.text == rule.equals)
+        {
+            return Ok(Json::Null);
+        }
+        Ok(projection.elements(&matches, output, namespace, item))
+    }
+}
+
+struct Projection<'a> {
+    catalog: &'a rusuna::RestCatalog,
+    ignore: bool,
+}
+
+impl<'a> Projection<'a> {
+    fn mapping(
+        &self,
+        ty: &Type,
+        field: Option<&'a rusuna::XmlMapping>,
+        namespace: &'a str,
+    ) -> (&'a str, Option<&'a str>) {
+        let mapping = self.catalog.xml_type(named(ty));
+        let namespace = field
+            .and_then(|field| field.namespace.as_deref())
+            .or_else(|| mapping.and_then(|mapping| mapping.namespace.as_deref()))
+            .unwrap_or(namespace);
+        let item = field
+            .and_then(|field| field.item.as_deref())
+            .or_else(|| mapping.and_then(|mapping| mapping.item.as_deref()));
+        (namespace, item)
+    }
+
+    fn elements(&self, elems: &[&Element], ty: &Type, namespace: &str, item: Option<&str>) -> Json {
+        match (&ty.base, item) {
+            (BaseType::List(inner), Some(item)) => {
+                if elems.first().is_some_and(|wrapper| wrapper.nil) {
+                    return Json::Null;
+                }
+                Json::Array(
+                    elems
+                        .first()
+                        .into_iter()
+                        .flat_map(|wrapper| &wrapper.children)
+                        .filter(|child| child.matches(item, namespace, self.ignore))
+                        .map(|element| self.element(element, inner, namespace))
+                        .collect(),
+                )
+            }
+            (BaseType::List(inner), None) => Json::Array(
+                elems
+                    .iter()
+                    .map(|element| self.element(element, inner, namespace))
+                    .collect(),
+            ),
+            (BaseType::Named(_), _) => elems
+                .first()
+                .map_or(Json::Null, |element| self.element(element, ty, namespace)),
+        }
+    }
+
+    fn element(&self, element: &Element, ty: &Type, namespace: &str) -> Json {
+        if element.nil {
+            return Json::Null;
+        }
+        let name = match &ty.base {
+            BaseType::Named(name) => name,
+            BaseType::List(inner) => {
+                return Json::Array(
+                    element
+                        .children
+                        .iter()
+                        .filter(|child| child.matches(&element.name, namespace, self.ignore))
+                        .map(|child| self.element(child, inner, namespace))
+                        .collect(),
+                );
+            }
+        };
+        if let Some(columns) = self.catalog.objects.get(name.as_str()) {
+            return Json::Object(
+                columns
+                    .iter()
+                    .map(|(field, column)| {
+                        let mapping = self.catalog.xml_field(&(name.to_string(), field.clone()));
+                        let (namespace, item) = self.mapping(&column.ty, mapping, namespace);
+                        let children: Vec<_> = element
+                            .children
+                            .iter()
+                            .filter(|child| child.matches(&column.key, namespace, self.ignore))
+                            .collect();
+                        (
+                            field.clone(),
+                            self.elements(&children, &column.ty, namespace, item),
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        let raw = &element.text;
+        let text = raw.trim();
+        if name == "JSON" {
+            return element.json();
+        }
+        if matches!(name.as_str(), "Int" | "Float" | "Boolean" | "DateTime") && text.is_empty() {
+            return Json::Null;
+        }
+        let invalid = || Json::Object(Default::default());
+        match name.as_str() {
+            "Int" => text
+                .parse::<i32>()
+                .map(Json::from)
+                .unwrap_or_else(|_| invalid()),
+            "Float" => text
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .map_or_else(invalid, Json::from),
+            "Boolean" => match text {
+                "true" | "1" => Json::Bool(true),
+                "false" | "0" => Json::Bool(false),
+                _ => invalid(),
+            },
+            "DateTime" => chrono::DateTime::parse_from_rfc3339(text)
+                .map(|_| Json::String(text.into()))
+                .unwrap_or_else(|_| invalid()),
+            _ => Json::String(raw.clone()),
+        }
+    }
+}

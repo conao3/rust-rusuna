@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <m:FullCountryInfoResponse xmlns:m="http://www.oorsprong.org/websamples.countryinfo">
+      <m:FullCountryInfoResult>
+        <m:sISOCode>JP</m:sISOCode>
+        <m:sName>Japan</m:sName>
+        <m:sCapitalCity>Tokyo</m:sCapitalCity>
+        <m:sPhoneCode>81</m:sPhoneCode>
+        <m:sContinentCode>AS</m:sContinentCode>
+        <m:sCurrencyISOCode>JPY</m:sCurrencyISOCode>
+        <m:sCountryFlag>http://www.oorsprong.org/WebSamples.CountryInfo/Flags/Japan.jpg</m:sCountryFlag>
+        <m:Languages>
+          <m:tLanguage>
+            <m:sISOCode>jpn</m:sISOCode>
+            <m:sName>Japanese</m:sName>
+          </m:tLanguage>
+        </m:Languages>
+      </m:FullCountryInfoResult>
+    </m:FullCountryInfoResponse>
+  </soap:Body>
+</soap:Envelope>

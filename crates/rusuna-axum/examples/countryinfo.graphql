@@ -1,0 +1,29 @@
+type Query {
+  continents: [Continent!]!
+    @soap(source: "countryinfo", operation: "ListOfContinentsByName", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["ListOfContinentsByNameResult", "tContinent"], roles: ["anonymous"])
+  country(code: String! @column(name: "sCountryISOCode")): Country
+    @soap(source: "countryinfo", operation: "FullCountryInfo", namespace: "http://www.oorsprong.org/websamples.countryinfo", result: ["FullCountryInfoResult"], null_when: {path: ["sISOCode"], equals: ""}, roles: ["anonymous"])
+}
+
+type Continent {
+  code: String! @column(name: "sCode")
+  name: String! @column(name: "sName")
+}
+
+type Country {
+  code: String! @column(name: "sISOCode")
+  name: String! @column(name: "sName")
+  currencyCode: String @column(name: "sCurrencyISOCode")
+  languages: [Language!]! @column(name: "Languages") @xml(item: "tLanguage")
+  currency: Currency
+    @soap(source: "countryinfo", operation: "CurrencyName", namespace: "http://www.oorsprong.org/websamples.countryinfo", body: {sCurrencyISOCode: "{{currencyCode}}"}, roles: ["anonymous"])
+}
+
+type Language {
+  code: String! @column(name: "sISOCode")
+  name: String! @column(name: "sName")
+}
+
+type Currency {
+  name: String! @column(name: "CurrencyNameResult")
+}

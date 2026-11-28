@@ -1,6 +1,7 @@
 mod query;
 pub(crate) mod rest;
 mod schema;
+pub(crate) mod soap;
 mod writes;
 
 use crate::{Compiled, Error, Schema, Selection, Session};

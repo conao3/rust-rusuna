@@ -19,10 +19,14 @@ events = ["postgres", "dep:rusuna-events"]
 async-graphql = { workspace = true }
 async-graphql-value = "7.2.1"
 async-trait = "0.1"
+bytes = "1"
+encoding_rs = "0.8"
 chrono = { workspace = true }
 futures-util = { version = "0.3", default-features = false }
 httpdate = "1.0"
+mime = "0.3"
 percent-encoding = "2.3"
+quick-xml = "0.42"
 rusuna = { workspace = true }
 rusuna-events = { workspace = true, optional = true }
 rusuna-http-client = { workspace = true }

@@ -32,9 +32,11 @@ use tokio::sync::Mutex;
 
 mod remote;
 mod rest_source;
+mod soap_source;
 
 pub use remote::{ClientHeaders, REMOTE_TIMEOUT, RemoteSchema};
 pub use rest_source::RestSource;
+pub use soap_source::{SoapSource, SoapVersion};
 
 #[cfg(feature = "postgres")]
 pub const HIDDEN_PREFIX: &str = "__rusuna_";
@@ -61,6 +63,10 @@ pub enum Error {
         name: String,
         message: String,
     },
+    Soap {
+        name: String,
+        message: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -78,6 +84,7 @@ impl fmt::Display for Error {
             } => write!(f, "{type_name}.{field}: {message}"),
             Self::Remote { name, message } => write!(f, "remote schema {name}: {message}"),
             Self::Rest { name, message } => write!(f, "REST source {name}: {message}"),
+            Self::Soap { name, message } => write!(f, "SOAP source {name}: {message}"),
         }
     }
 }
@@ -99,6 +106,7 @@ pub struct Builder {
     extras: Vec<Extra>,
     remotes: Vec<RemoteSchema>,
     rest: Vec<RestSource>,
+    soap: Vec<SoapSource>,
 }
 
 #[derive(Clone, Copy)]
@@ -167,6 +175,7 @@ impl Builder {
             extras: Vec::new(),
             remotes: Vec::new(),
             rest: Vec::new(),
+            soap: Vec::new(),
         }
     }
 
@@ -178,6 +187,11 @@ impl Builder {
 
     pub fn rest(mut self, source: RestSource) -> Self {
         self.rest.push(source);
+        self
+    }
+
+    pub fn soap(mut self, source: SoapSource) -> Self {
+        self.soap.push(source);
         self
     }
 
@@ -310,6 +324,7 @@ impl Builder {
         let rest = rest_source::RestRuntime::new(
             &self.schema,
             self.rest,
+            self.soap,
             &definitions,
             attached.relations,
         )?;

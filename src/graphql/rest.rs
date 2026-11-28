@@ -1,4 +1,5 @@
 use super::schema::{directives, string, strings};
+use super::soap::{self, SoapField, XmlMapping};
 use super::*;
 use crate::{Filter, Operand};
 use async_graphql_parser::Positioned;
@@ -17,6 +18,9 @@ pub struct RestCatalog {
     pub aggregate_types: BTreeSet<String>,
     pub enums: BTreeMap<String, BTreeSet<String>>,
     filter_types: BTreeSet<String>,
+    soap_fields: BTreeMap<(String, String), SoapField>,
+    xml_fields: BTreeMap<(String, String), XmlMapping>,
+    xml_types: BTreeMap<String, XmlMapping>,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +98,18 @@ pub enum RestPaginationMode {
 }
 
 impl RestCatalog {
+    pub fn soap_field(&self, key: &(String, String)) -> Option<&SoapField> {
+        self.soap_fields.get(key)
+    }
+
+    pub fn xml_field(&self, key: &(String, String)) -> Option<&XmlMapping> {
+        self.xml_fields.get(key)
+    }
+
+    pub fn xml_type(&self, name: &str) -> Option<&XmlMapping> {
+        self.xml_types.get(name)
+    }
+
     pub fn type_visible(&self, name: &str, role: &str) -> bool {
         role == "admin"
             || self
@@ -622,6 +638,10 @@ pub(super) fn has_rest(field: &FieldDefinition) -> bool {
     field.directives.iter().any(|d| d.node.name.node == "rest")
 }
 
+pub(super) fn has_source(field: &FieldDefinition) -> bool {
+    has_rest(field) || soap::has_soap(field)
+}
+
 pub(super) fn load(
     query: &str,
     objects: &BTreeMap<String, Positioned<TypeDefinition>>,
@@ -653,7 +673,7 @@ pub(super) fn load(
         .iter()
         .chain(mutation.into_iter().flat_map(|ty| fields(&ty.node)))
         .chain(tables.iter().flat_map(|&name| fields(&objects[name].node)))
-        .filter(|f| has_rest(&f.node))
+        .filter(|f| has_source(&f.node))
         .map(|f| named(&f.node.ty.node))
         .collect();
     let mut objects_reached = BTreeSet::new();
@@ -673,6 +693,22 @@ pub(super) fn load(
                             .iter()
                             .any(|d| d.node.name.node == "remote_relation")
                     })
+                    .map(|f| named(&f.node.ty.node)),
+            );
+        }
+    }
+    let mut pending: Vec<_> = fields(&objects[query].node)
+        .iter()
+        .filter(|f| soap::has_soap(&f.node))
+        .map(|f| named(&f.node.ty.node))
+        .collect();
+    let mut soap_objects = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if objects_reached.contains(name) && soap_objects.insert(name) {
+            pending.extend(
+                fields(&objects[name].node)
+                    .iter()
+                    .filter(|f| !has_rest(&f.node))
                     .map(|f| named(&f.node.ty.node)),
             );
         }
@@ -697,10 +733,25 @@ pub(super) fn load(
         let table = tables.contains(owner);
         if !root && !table {
             for directive in &t.node.directives {
-                directives(std::slice::from_ref(directive), &["permission"])?;
-            }
-            if !t.node.directives.is_empty() {
-                catalog.filter_types.insert(owner.into());
+                if directive.node.name.node == "xml" && soap_objects.contains(owner) {
+                    directives(std::slice::from_ref(directive), &["xml"])?;
+                    if catalog
+                        .xml_types
+                        .insert(owner.into(), soap::xml(&directive.node)?)
+                        .is_some()
+                    {
+                        return Err(error(directive.pos, "repeated @xml directive"));
+                    }
+                } else {
+                    directives(std::slice::from_ref(directive), &["permission"])?;
+                    if soap_objects.contains(owner) {
+                        return Err(error(
+                            directive.pos,
+                            "SOAP response types do not support @permission",
+                        ));
+                    }
+                    catalog.filter_types.insert(owner.into());
+                }
             }
             if fields.is_empty() {
                 return Err(error(t.pos, "object types require fields"));
@@ -715,6 +766,7 @@ pub(super) fn load(
                     matches!(
                         d.node.name.node.as_str(),
                         "rest"
+                            | "soap"
                             | "relation"
                             | "remote_relation"
                             | "aggregate"
@@ -727,7 +779,7 @@ pub(super) fn load(
             .collect();
         for f in fields
             .iter()
-            .filter(|f| (!root && !table) || has_rest(&f.node))
+            .filter(|f| (!root && !table) || has_source(&f.node))
         {
             let name = f.node.name.node.as_str();
             if name.starts_with("__") || !seen.insert(name) {
@@ -736,8 +788,12 @@ pub(super) fn load(
             let target = named(&f.node.ty.node);
             let d = directives(
                 &f.node.directives,
-                if root || table {
+                if owner == query {
+                    &["rest", "soap", "xml"]
+                } else if root || table {
                     &["rest"]
+                } else if soap_objects.contains(owner) {
+                    &["soap", "column", "xml"]
                 } else {
                     &[
                         "rest",
@@ -749,6 +805,18 @@ pub(super) fn load(
                     ]
                 },
             )?;
+            if let Some(directive) = d.get("xml") {
+                if root && !d.contains_key("soap") {
+                    return Err(error(f.pos, "@xml applies to SOAP output fields"));
+                }
+                let mapping = soap::xml(directive)?;
+                if mapping.item.is_some() && !matches!(f.node.ty.node.base, BaseType::List(_)) {
+                    return Err(error(f.pos, "@xml item requires a list field"));
+                }
+                catalog
+                    .xml_fields
+                    .insert((owner.into(), name.into()), mapping);
+            }
             if let Some(directive) = d.get("remote_relation") {
                 if d.len() != 1
                     || !f.node.arguments.is_empty()
@@ -839,6 +907,30 @@ pub(super) fn load(
                     .entry(owner.into())
                     .or_default()
                     .insert(name.into(), response);
+            } else if let Some(directive) = d.get("soap") {
+                if d.contains_key("rest") || d.contains_key("column") {
+                    return Err(error(
+                        f.pos,
+                        "@soap, @rest and @column apply to different fields",
+                    ));
+                }
+                let args = validate_inputs(&f.node.arguments, &input_type, true)?;
+                if f.node.arguments.iter().any(|arg| {
+                    !matches!(arg.node.ty.node.base, BaseType::Named(_))
+                        || !scalars.contains(named(&arg.node.ty.node))
+                        || named(&arg.node.ty.node) == "JSON"
+                }) {
+                    return Err(error(f.pos, "@soap arguments require scalar input types"));
+                }
+                let names = if root {
+                    args
+                } else {
+                    args.union(&parent_names).copied().collect()
+                };
+                let (field, soap) = soap::definition(directive, &f.node, &names)?;
+                let key = (owner.into(), name.into());
+                catalog.soap_fields.insert(key.clone(), soap);
+                catalog.fields.insert(key, field);
             } else if let Some(directive) = d.get("rest") {
                 if d.contains_key("column") {
                     return Err(error(f.pos, "@rest and @column apply to different fields"));
@@ -894,6 +986,9 @@ pub(super) fn load(
                     }
                     None => name.into(),
                 };
+                if soap_objects.contains(owner) {
+                    soap::check_name(&key, f.pos)?;
+                }
                 keys.insert(
                     name.into(),
                     RestColumn {
@@ -1029,6 +1124,9 @@ pub(super) fn permissions(
     for name in catalog.objects.keys() {
         for directive in &objects[name].node.directives {
             let d = &directive.node;
+            if d.name.node == "xml" {
+                continue;
+            }
             let role = string(d, "role")?;
             if role == "admin" || catalog.permission(name, &role).is_some() {
                 return Err(error(
@@ -1198,7 +1296,11 @@ pub(super) fn reject_operation(
             match &item.node {
                 async_graphql_parser::types::Selection::Field(field) => {
                     let name = field.node.name.node.as_str();
-                    if catalog.fields.contains_key(&(root.into(), name.into())) {
+                    let key = (root.into(), name.into());
+                    if catalog.soap_field(&key).is_some() {
+                        return Err(Error::SoapField { field: name.into() });
+                    }
+                    if catalog.fields.contains_key(&key) {
                         return Err(Error::RestField { field: name.into() });
                     }
                 }
@@ -1227,7 +1329,7 @@ pub(super) fn reject_operation(
     Ok(())
 }
 
-fn column_key(values: &[Positioned<ConstDirective>]) -> Option<&Positioned<ConstValue>> {
+pub(super) fn column_key(values: &[Positioned<ConstDirective>]) -> Option<&Positioned<ConstValue>> {
     values
         .iter()
         .find(|directive| directive.node.name.node == "column")
