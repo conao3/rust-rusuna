@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use support::*;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 
 #[derive(Clone, Default)]
 struct Weather {
@@ -461,9 +461,9 @@ async fn remote_schemas_forward_headers_and_report_errors() {
         .unwrap()
         .forward_header("x-request-id")
         .unwrap();
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let down_address = closed.local_addr().unwrap();
-    drop(closed);
     let down = RemoteSchema::new("down", &format!("http://{down_address}/graphql"))
         .unwrap()
         .sdl("type Query { offline: String }");
