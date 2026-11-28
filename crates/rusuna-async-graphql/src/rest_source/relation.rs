@@ -1,10 +1,17 @@
 use super::*;
+#[cfg(feature = "postgres")]
+use async_graphql::parser::types::OperationType;
+use remote::Outcome;
+#[cfg(feature = "postgres")]
 use rusuna::{Compiled, RestRelation};
+#[cfg(feature = "postgres")]
 use rusuna_sqlx::{Multiplexed, SubscriptionOptions};
+#[cfg(feature = "postgres")]
 use sqlx::PgConnection;
 
+#[cfg(feature = "postgres")]
 type Prepared = HashMap<String, Arc<OnceCell<Multiplexed>>>;
-use remote::Outcome;
+
 pub(super) type Outcomes = HashMap<String, Outcome>;
 
 struct Row<'a> {
@@ -17,16 +24,29 @@ pub(super) async fn collect(
     ctx: &ResolverContext<'_>,
     ty: &Type,
     value: &Json,
-    session: &rusuna::Session,
-    mut connection: Option<&mut PgConnection>,
+    #[cfg(feature = "postgres")] transaction_state: Option<&mut State>,
 ) -> async_graphql::Result<Outcomes> {
     let mut outcomes = Outcomes::new();
     let catalog = shared.schema.rest_catalog();
-    if (catalog.relations.is_empty() && shared.rest.remote_relations.is_empty())
+    let has_table_relations = cfg!(feature = "postgres") && !catalog.relations.is_empty();
+    if (!has_table_relations && shared.rest.remote_relations.is_empty())
         || !catalog.objects.contains_key(named(ty))
     {
         return Ok(outcomes);
     }
+    #[cfg(feature = "postgres")]
+    let session = session(&shared.role, ctx)?;
+    #[cfg(feature = "postgres")]
+    let mut slot;
+    #[cfg(feature = "postgres")]
+    let mut connection = if let Some(transaction_state) = transaction_state {
+        transaction_state.transaction.as_deref_mut()
+    } else if has_table_relations && ctx.query_env.operation.node.ty == OperationType::Mutation {
+        slot = ctx.data::<Arc<Slot>>()?.state.lock().await;
+        slot.transaction.as_deref_mut()
+    } else {
+        None
+    };
     let mut rows = Vec::new();
     collect_rows(ty, value, path_key(ctx.path_node.as_ref()), &mut rows);
     let mut pending = vec![(named(ty), rows, vec![ctx.ctx.field()])];
@@ -45,6 +65,7 @@ pub(super) async fn collect(
         for (alias, fields) in fields {
             let name = fields[0].name();
             let field_key = (parent.into(), name.into());
+            #[cfg(feature = "postgres")]
             if let Some(relation) = catalog.relations.get(&field_key) {
                 let mut keys = HashMap::new();
                 let mut batch_keys = Vec::new();
@@ -95,7 +116,9 @@ pub(super) async fn collect(
                         },
                     );
                 }
-            } else if let Some(relation) = shared.rest.remote_relations.get(&field_key) {
+                continue;
+            }
+            if let Some(relation) = shared.rest.remote_relations.get(&field_key) {
                 let spec = &catalog.remote_relations[&field_key];
                 let mut keys = HashMap::new();
                 let mut batch_keys = Vec::new();
@@ -177,6 +200,7 @@ fn collect_rows<'a>(ty: &Type, value: &'a Json, path: String, rows: &mut Vec<Row
     }
 }
 
+#[cfg(feature = "postgres")]
 async fn resolve(
     shared: &Shared,
     ctx: &ResolverContext<'_>,
@@ -250,9 +274,11 @@ async fn resolve(
     Ok((results, has_table_rest))
 }
 
+#[cfg(feature = "postgres")]
 #[derive(Default)]
 pub(super) struct MultiplexedCache(SyncMutex<Prepared>);
 
+#[cfg(feature = "postgres")]
 impl MultiplexedCache {
     async fn fetch(
         &self,

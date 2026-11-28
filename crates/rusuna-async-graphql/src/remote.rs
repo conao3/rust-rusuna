@@ -863,6 +863,7 @@ impl Remote {
             definitions: Vec::new(),
             variables: serde_json::Map::new(),
             omit_null: true,
+            #[cfg(feature = "postgres")]
             has_table_rest: false,
         }
     }

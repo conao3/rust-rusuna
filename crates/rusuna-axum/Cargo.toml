@@ -11,7 +11,13 @@ keywords = ["graphql", "postgresql", "hasura", "axum"]
 categories = ["database", "web-programming::http-server"]
 
 [features]
-events = ["rusuna-async-graphql/events"]
+default = ["postgres"]
+postgres = ["rusuna-async-graphql/postgres"]
+events = ["postgres", "rusuna-async-graphql/events", "dep:rusuna-events", "dep:rusuna-sqlx", "dep:sqlx"]
+
+[[example]]
+name = "blog"
+required-features = ["events"]
 
 [dependencies]
 async-graphql = { workspace = true }
@@ -21,11 +27,12 @@ form_urlencoded = "1.2.3"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 rusuna = { workspace = true }
 rusuna-async-graphql = { workspace = true }
+rusuna-events = { workspace = true, optional = true }
+rusuna-sqlx = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
+sqlx = { workspace = true, optional = true }
 
 [dev-dependencies]
-rusuna-events = { workspace = true }
-rusuna-sqlx = { workspace = true }
-sqlx = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }
+tower = { version = "0.5", features = ["util"] }

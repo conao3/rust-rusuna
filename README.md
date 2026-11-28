@@ -746,12 +746,15 @@ aren't forwarded. REST response objects can also select remote data through
 
 `@rest` maps a GraphQL query field to a GET request and a mutation root field to a
 POST, PUT, PATCH, or DELETE request. The SDL declares the arguments, response types, and roles. Rust configures the `RestSource` base URL and headers.
-REST-only schemas run without a PostgreSQL connection.
+
+The `postgres` feature of `rusuna-async-graphql` and `rusuna-axum` is enabled by default. It provides table resolvers, PostgreSQL subscription polling, and relationships between tables and REST data. The optional `events` feature also enables `postgres`.
+
+Set `default-features = false` on these crates to build without sqlx. `RestSource`, `@rest` fields, REST subscriptions, and remote schemas work in this configuration. `Builder::build` returns an error for a schema with tables.
 
 Run the [PokéAPI example](crates/rusuna-axum/examples/pokeapi.graphql).
 
 ```sh
-cargo run -p rusuna-axum --example pokeapi
+cargo run -p rusuna-axum --no-default-features --example pokeapi
 ```
 
 Send this query to `http://127.0.0.1:3000/graphql`.
@@ -1441,7 +1444,7 @@ It adds the hand-written `viewer { role article }` and `article.wordCount`.
 
 ```sh
 nix develop --command tools/with-postgres.sh crates/rusuna-axum/examples/blog.sql -- \
-  cargo run -p rusuna-axum --example blog
+  cargo run -p rusuna-axum --features events --example blog
 ```
 
 In another terminal:
@@ -1874,9 +1877,9 @@ nix develop --command make check
 nix build
 ```
 
-`make check` runs the format check, Clippy, the Lean proofs (`lake -d lean build --wfail`),
-the theorem audit (`lake -d audit build --wfail`), the check that the generated files match
-the source, and the tests against a throwaway PostgreSQL 17 cluster. `make bench` runs the
+`make check` builds both GraphQL adapters and runs the REST-only integration tests with default features disabled. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d lean build --wfail`) and theorem audit (`lake -d audit build --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
+
+`make bench` runs the
 measurement above, `make survey` prints the leanassay tables of the functions outside the
 audit. Enable the optional pre-commit hook with `git config core.hooksPath .githooks`.
 Each test that loads its own tables creates its own database in the cluster.

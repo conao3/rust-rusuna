@@ -11,5 +11,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.0
-      - run: nix develop --command make check
+      - name: Check with and without PostgreSQL
+        run: nix develop --command make check
       - run: nix build

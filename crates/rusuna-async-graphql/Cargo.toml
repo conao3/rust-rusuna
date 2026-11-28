@@ -11,7 +11,9 @@ keywords = ["graphql", "postgresql", "hasura", "async-graphql"]
 categories = ["database", "web-programming"]
 
 [features]
-events = ["dep:rusuna-events"]
+default = ["postgres"]
+postgres = ["dep:rusuna-sqlx", "dep:sqlx"]
+events = ["postgres", "dep:rusuna-events"]
 
 [dependencies]
 async-graphql = { workspace = true }
@@ -24,8 +26,8 @@ percent-encoding = "2.3"
 rusuna = { workspace = true }
 rusuna-events = { workspace = true, optional = true }
 rusuna-http-client = { workspace = true }
-rusuna-sqlx = { workspace = true }
+rusuna-sqlx = { workspace = true, optional = true }
 serde_json = { workspace = true }
-sqlx = { workspace = true }
+sqlx = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["time"] }
 url = "2.5"

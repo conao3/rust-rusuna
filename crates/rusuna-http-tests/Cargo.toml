@@ -16,7 +16,7 @@ axum = { workspace = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 httpdate = "1.0"
 rusuna = { workspace = true }
-rusuna-async-graphql = { workspace = true }
+rusuna-async-graphql = { workspace = true, default-features = true }
 rusuna-events = { workspace = true }
 rusuna-axum = { workspace = true }
 rusuna-cli = { path = "../rusuna-cli" }

@@ -1,6 +1,6 @@
 use super::*;
 use async_graphql::extensions::{NextResolve, NextSubscribe, ResolveInfo};
-use async_graphql::parser::types::{InputObjectType, OperationType};
+use async_graphql::parser::types::InputObjectType;
 use async_graphql::{PathSegment, QueryPathNode};
 use async_graphql_value::Value as InputSyntax;
 use futures_util::{StreamExt, stream::BoxStream};
@@ -22,9 +22,11 @@ mod filter;
 mod paginate;
 mod relation;
 mod subscription;
+#[cfg(feature = "postgres")]
 mod table;
 
 pub(super) use subscription::field as subscription_field;
+#[cfg(feature = "postgres")]
 pub(super) use table::prepare as prepare_table;
 
 const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
@@ -647,6 +649,7 @@ impl<'a> RestValue<'a> {
         Self { value, metadata }
     }
 
+    #[cfg(feature = "postgres")]
     fn into_owned(self) -> RestValue<'static> {
         RestValue {
             value: Cow::Owned(self.value.into_owned()),
@@ -654,6 +657,7 @@ impl<'a> RestValue<'a> {
         }
     }
 
+    #[cfg(feature = "postgres")]
     fn borrowed(&self) -> RestValue<'_> {
         RestValue {
             value: Cow::Borrowed(&self.value),
@@ -741,6 +745,7 @@ fn empty_value(ty: &Type) -> async_graphql::Result<Option<FieldValue<'static>>> 
 #[derive(Default)]
 struct RestRequest {
     calls: SyncMutex<Arc<Mutex<Calls>>>,
+    #[cfg(feature = "postgres")]
     table: SyncMutex<table::Outcomes>,
     null_paths: SyncMutex<BTreeSet<String>>,
     provided_variables: BTreeSet<Name>,
@@ -864,6 +869,7 @@ pub(super) struct RestRuntime {
     inputs: BTreeMap<String, InputObjectType>,
     enums: BTreeMap<String, BTreeSet<String>>,
     remote_relations: BTreeMap<(String, String), remote::Relation>,
+    #[cfg(feature = "postgres")]
     multiplexed: relation::MultiplexedCache,
 }
 
@@ -919,6 +925,7 @@ impl RestRuntime {
         let name = definition.name.node.to_string();
         let call = catalog.fields.get(&(owner.into(), name.clone()));
         let key = catalog.objects.get(owner).and_then(|keys| keys.get(&name));
+        #[cfg(feature = "postgres")]
         let relation = catalog
             .relations
             .get(&(owner.into(), name.clone()))
@@ -928,7 +935,9 @@ impl RestRuntime {
             .remote_relations
             .get(&(owner.into(), name.clone()))
             .map(remote::Relation::shape);
-        let related_shape = relation.map(|_| Shape::Object).or(remote_shape);
+        let related_shape = remote_shape;
+        #[cfg(feature = "postgres")]
+        let related_shape = relation.map(|_| Shape::Object).or(related_shape);
         let response = catalog
             .response_fields
             .get(owner)
@@ -936,6 +945,7 @@ impl RestRuntime {
         if call.is_none() && key.is_none() && related_shape.is_none() && response.is_none() {
             return filter::aggregate_field(shared, owner, definition);
         }
+        #[cfg(feature = "postgres")]
         let table = call.is_some_and(|call| call.table_columns.is_some());
         let mutation = call.is_some_and(|call| call.method != RestMethod::Get);
         let shared = shared.clone();
@@ -966,6 +976,7 @@ impl RestRuntime {
                             state.null_at(path);
                             Ok(None)
                         }
+                        #[cfg(feature = "postgres")]
                         None if relation == Some(true) => {
                             Ok(Some(FieldValue::list([] as [FieldValue<'_>; 0])))
                         }
@@ -983,80 +994,86 @@ impl RestRuntime {
                         row.relations.clone(),
                     ));
                 }
-                let result = if let Some(response) = response {
-                    let row = ctx.parent_value.try_downcast_ref::<RestRow>()?;
-                    let metadata = row.metadata.as_deref().ok_or_else(unexpected)?;
-                    match response {
-                        RestResponseField::Body => {
-                            shared
-                                .rest
-                                .complete(
-                                    &shared,
-                                    &ctx,
-                                    &spec.ty.node,
-                                    (&metadata.body).into(),
-                                    None,
-                                )
-                                .await
-                        }
-                        RestResponseField::Header(name) => {
-                            header_value(&metadata.headers, &name, named(&spec.ty.node)).map(
-                                |value| {
-                                    shared.rest.output(
-                                        &shared,
-                                        &ctx,
-                                        state,
-                                        &spec.ty.node,
-                                        value.into(),
-                                        row.relations.clone(),
-                                    )
-                                },
-                            )
-                        }
-                    }
-                } else if table {
-                    let outcome = state
-                        .table
-                        .lock()
-                        .unwrap()
-                        .get(&path_key(ctx.path_node.as_ref()))
-                        .cloned()
-                        .unwrap_or_else(|| Err(unexpected()));
-                    match outcome {
-                        Ok(Some(value)) => {
-                            async {
-                                let call = &shared.schema.rest_catalog().fields
-                                    [&(owner, spec.name.node.to_string())];
-                                let plan = filter::Plan::new(
-                                    &shared,
-                                    &ctx,
-                                    call,
-                                    session(&shared.role, &ctx)?,
-                                )?;
+                let result = match response {
+                    Some(response) => {
+                        let row = ctx.parent_value.try_downcast_ref::<RestRow>()?;
+                        let metadata = row.metadata.as_deref().ok_or_else(unexpected)?;
+                        match response {
+                            RestResponseField::Body => {
                                 shared
                                     .rest
-                                    .complete_call(&shared, &ctx, plan, value.borrowed(), None)
+                                    .complete(
+                                        &shared,
+                                        &ctx,
+                                        &spec.ty.node,
+                                        (&metadata.body).into(),
+                                        None,
+                                    )
                                     .await
                             }
-                            .await
+                            RestResponseField::Header(name) => {
+                                header_value(&metadata.headers, &name, named(&spec.ty.node)).map(
+                                    |value| {
+                                        shared.rest.output(
+                                            &shared,
+                                            &ctx,
+                                            state,
+                                            &spec.ty.node,
+                                            value.into(),
+                                            row.relations.clone(),
+                                        )
+                                    },
+                                )
+                            }
                         }
-                        Ok(None) => empty_value(&spec.ty.node),
-                        Err(error) => Err(error),
                     }
-                } else if mutation {
-                    ctx.data::<Arc<Slot>>()?
-                        .resolve(&ctx, async |slot| {
-                            shared
-                                .rest
-                                .call(&shared, &owner, &spec, &ctx, state, Some(slot))
+                    #[cfg(feature = "postgres")]
+                    None if table => {
+                        let outcome = state
+                            .table
+                            .lock()
+                            .unwrap()
+                            .get(&path_key(ctx.path_node.as_ref()))
+                            .cloned()
+                            .unwrap_or_else(|| Err(unexpected()));
+                        match outcome {
+                            Ok(Some(value)) => {
+                                async {
+                                    let call = &shared.schema.rest_catalog().fields
+                                        [&(owner, spec.name.node.to_string())];
+                                    let plan = filter::Plan::new(
+                                        &shared,
+                                        &ctx,
+                                        call,
+                                        session(&shared.role, &ctx)?,
+                                    )?;
+                                    shared
+                                        .rest
+                                        .complete_call(&shared, &ctx, plan, value.borrowed(), None)
+                                        .await
+                                }
                                 .await
-                        })
-                        .await
-                } else {
-                    shared
-                        .rest
-                        .call(&shared, &owner, &spec, &ctx, state, None)
-                        .await
+                            }
+                            Ok(None) => empty_value(&spec.ty.node),
+                            Err(error) => Err(error),
+                        }
+                    }
+                    None if mutation => {
+                        ctx.data::<Arc<Slot>>()?
+                            .resolve(&ctx, async |slot| {
+                                shared
+                                    .rest
+                                    .call(&shared, &owner, &spec, &ctx, state, Some(slot))
+                                    .await
+                            })
+                            .await
+                    }
+                    None => {
+                        shared
+                            .rest
+                            .call(&shared, &owner, &spec, &ctx, state, None)
+                            .await
+                    }
                 };
                 match result {
                     Ok(value) => Ok(value),
@@ -1255,22 +1272,18 @@ impl RestRuntime {
         value: RestValue<'_>,
         transaction_state: Option<&mut State>,
     ) -> async_graphql::Result<Option<FieldValue<'static>>> {
-        let catalog = shared.schema.rest_catalog();
         let state = ctx.data::<RestRequest>()?;
-        let session = session(&shared.role, ctx)?;
-        let mut slot;
-        let connection = if let Some(transaction_state) = transaction_state {
-            transaction_state.transaction.as_deref_mut()
-        } else if ctx.query_env.operation.node.ty == OperationType::Mutation
-            && !catalog.relations.is_empty()
-        {
-            slot = ctx.data::<Arc<Slot>>()?.state.lock().await;
-            slot.transaction.as_deref_mut()
-        } else {
-            None
-        };
-        let relations =
-            relation::collect(shared, ctx, ty, &value.value, session, connection).await?;
+        #[cfg(not(feature = "postgres"))]
+        let _ = transaction_state;
+        let relations = relation::collect(
+            shared,
+            ctx,
+            ty,
+            &value.value,
+            #[cfg(feature = "postgres")]
+            transaction_state,
+        )
+        .await?;
         Ok(self.output(shared, ctx, state, ty, value, Arc::new(relations)))
     }
 

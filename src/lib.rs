@@ -758,6 +758,10 @@ impl Schema {
         })
     }
 
+    pub fn has_tables(&self) -> bool {
+        !self.model.tables.is_empty()
+    }
+
     pub fn rest_catalog(&self) -> &RestCatalog {
         &self.rest
     }

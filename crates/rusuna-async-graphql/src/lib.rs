@@ -1,11 +1,10 @@
 //! Builds an async-graphql dynamic schema from a [`rusuna::Schema`] for one role.
 //!
 //! [`Builder`] produces [`Parts`]: the types, input types and root fields of the role,
-//! which share one schema with hand-written dynamic fields. SQL root fields resolve with
-//! one PostgreSQL statement, and each subscription root field subscribes to that statement
-//! on a `rusuna_sqlx::Subscriptions`. The resolvers read a [`rusuna::Session`] from the
-//! request or connection data and a `sqlx::PgPool` and a `rusuna_sqlx::Subscriptions` from
-//! the schema data.
+//! which share one schema with hand-written dynamic fields. The resolvers read a
+//! [`rusuna::Session`] from the request or connection data. With the default `postgres`
+//! feature, SQL root fields use a `sqlx::PgPool` and a `rusuna_sqlx::Subscriptions`
+//! from the schema data.
 
 use async_graphql::dynamic::{
     Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, ResolverContext, Scalar,
@@ -24,6 +23,7 @@ use async_graphql::{
 };
 use futures_util::Stream;
 use serde_json::Value as Json;
+#[cfg(feature = "postgres")]
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
@@ -36,6 +36,7 @@ mod rest_source;
 pub use remote::{ClientHeaders, REMOTE_TIMEOUT, RemoteSchema};
 pub use rest_source::RestSource;
 
+#[cfg(feature = "postgres")]
 pub const HIDDEN_PREFIX: &str = "__rusuna_";
 
 const BUILTIN_SCALARS: [&str; 5] = ["Int", "Float", "String", "Boolean", "ID"];
@@ -44,6 +45,7 @@ const BUILTIN_SCALARS: [&str; 5] = ["Int", "Float", "String", "Boolean", "ID"];
 pub enum Error {
     Schema(rusuna::Error),
     Sdl(String),
+    PostgresRequired,
     Field {
         type_name: String,
         field: String,
@@ -66,6 +68,9 @@ impl fmt::Display for Error {
         match self {
             Self::Schema(error) => write!(f, "{error}"),
             Self::Sdl(message) => write!(f, "expanded SDL: {message}"),
+            Self::PostgresRequired => {
+                write!(f, "schemas with tables require the `postgres` feature")
+            }
             Self::Field {
                 type_name,
                 field,
@@ -79,6 +84,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+#[cfg(feature = "postgres")]
 struct Extra {
     type_name: String,
     name: String,
@@ -89,6 +95,7 @@ struct Extra {
 pub struct Builder {
     schema: Arc<rusuna::Schema>,
     role: String,
+    #[cfg(feature = "postgres")]
     extras: Vec<Extra>,
     remotes: Vec<RemoteSchema>,
     rest: Vec<RestSource>,
@@ -104,9 +111,11 @@ enum Shape {
 struct Catalog {
     children: BTreeMap<(String, String), String>,
     arguments: BTreeMap<(String, String), BTreeMap<String, String>>,
+    #[cfg(feature = "postgres")]
     extras: BTreeMap<(String, String), Projection>,
 }
 
+#[cfg(feature = "postgres")]
 struct Projection {
     columns: Vec<String>,
     rest: bool,
@@ -117,6 +126,7 @@ struct Shared {
     role: String,
     query: String,
     mutation: String,
+    #[cfg(feature = "postgres")]
     subscription: String,
     catalog: Catalog,
     rest: rest_source::RestRuntime,
@@ -126,6 +136,7 @@ struct Shared {
 enum Operation {
     Query,
     Mutation,
+    #[cfg(feature = "postgres")]
     Subscription,
 }
 
@@ -152,6 +163,7 @@ impl Builder {
         Self {
             schema,
             role: role.into(),
+            #[cfg(feature = "postgres")]
             extras: Vec::new(),
             remotes: Vec::new(),
             rest: Vec::new(),
@@ -169,6 +181,7 @@ impl Builder {
         self
     }
 
+    #[cfg(feature = "postgres")]
     pub fn field<F>(
         mut self,
         type_name: impl Into<String>,
@@ -192,6 +205,10 @@ impl Builder {
     }
 
     pub fn build(self) -> Result<Parts, Error> {
+        #[cfg(not(feature = "postgres"))]
+        if self.schema.has_tables() {
+            return Err(Error::PostgresRequired);
+        }
         let sdl = self
             .schema
             .expanded_sdl(&self.role)
@@ -239,6 +256,7 @@ impl Builder {
         prune(&mut definitions);
         let mut children = BTreeMap::new();
         let mut arguments = BTreeMap::new();
+        #[cfg(feature = "postgres")]
         let mut scalars = BTreeSet::new();
         for (name, kind) in &definitions {
             if let TypeKind::Object(object) = kind {
@@ -261,6 +279,7 @@ impl Builder {
                         children
                             .insert((name.clone(), field.name.node.to_string()), ty.to_string());
                     } else {
+                        #[cfg(feature = "postgres")]
                         scalars.insert((name.clone(), field.name.node.to_string()));
                     }
                 }
@@ -294,12 +313,14 @@ impl Builder {
             &definitions,
             attached.relations,
         )?;
+        #[cfg(feature = "postgres")]
         let columns = if self.extras.is_empty() {
             BTreeMap::new()
         } else {
             row_columns(&self.schema)?
         };
 
+        #[cfg(feature = "postgres")]
         let mut extras = self
             .schema
             .rest_catalog()
@@ -317,7 +338,9 @@ impl Builder {
                 })
             })
             .collect::<BTreeMap<_, _>>();
+        #[cfg(feature = "postgres")]
         let mut extra_fields: BTreeMap<String, Vec<Field>> = BTreeMap::new();
+        #[cfg(feature = "postgres")]
         for extra in self.extras {
             let Some(declared) = columns.get(&extra.type_name) else {
                 return Err(Error::Field {
@@ -379,10 +402,12 @@ impl Builder {
             role: self.role,
             query: query_name.clone(),
             mutation: mutation_name.clone(),
+            #[cfg(feature = "postgres")]
             subscription: subscription_name.clone(),
             catalog: Catalog {
                 children,
                 arguments,
+                #[cfg(feature = "postgres")]
                 extras,
             },
         });
@@ -397,14 +422,20 @@ impl Builder {
             match kind {
                 TypeKind::Object(object) if name == subscription_name => {
                     for field in object.fields {
-                        let root = Root {
-                            definition: field.node,
-                            operation: Operation::Subscription,
-                        };
+                        let definition = field.node;
+                        let field = rest_source::subscription_field(&shared, &definition);
+                        #[cfg(feature = "postgres")]
+                        let field = field.or_else(|| {
+                            Some(subscription_field(
+                                &shared,
+                                &Root {
+                                    definition,
+                                    operation: Operation::Subscription,
+                                },
+                            ))
+                        });
+                        subscription = subscription.field(field.ok_or(Error::PostgresRequired)?);
                         has_subscription = true;
-                        let field = rest_source::subscription_field(&shared, &root.definition)
-                            .unwrap_or_else(|| subscription_field(&shared, &root));
-                        subscription = subscription.field(field);
                     }
                 }
                 TypeKind::Object(object) if name == query_name || name == mutation_name => {
@@ -418,7 +449,7 @@ impl Builder {
                                 Operation::Query
                             },
                         };
-                        let resolver = root_field(&shared, &root);
+                        let resolver = root_field(&shared, &root).ok_or(Error::PostgresRequired)?;
                         if is_mutation {
                             has_mutation = true;
                             mutation = mutation.field(resolver);
@@ -459,6 +490,7 @@ impl Builder {
                         }
                         out = out.field(child);
                     }
+                    #[cfg(feature = "postgres")]
                     for extra in extra_fields.remove(&name).unwrap_or_default() {
                         out = out.field(extra);
                     }
@@ -569,7 +601,7 @@ impl Parts {
     pub fn root_field(&self, name: &str) -> Option<Field> {
         self.roots
             .get(name)
-            .map(|root| root_field(&self.shared, root))
+            .and_then(|root| root_field(&self.shared, root))
     }
 
     pub fn register(self, mut builder: SchemaBuilder) -> SchemaBuilder {
@@ -586,7 +618,7 @@ impl Parts {
         if !self.shared.schema.rest_catalog().fields.is_empty() {
             builder = builder.extension(rest_source::RestExecution);
         }
-        builder.extension(Transactions)
+        builder.extension(Execution)
     }
 
     pub fn schema(self) -> SchemaBuilder {
@@ -599,6 +631,7 @@ impl Parts {
     }
 }
 
+#[cfg(feature = "postgres")]
 pub fn parent_column<'a>(ctx: &ResolverContext<'a>, name: &str) -> async_graphql::Result<&'a Json> {
     let parent: &'a FieldValue<'a> = ctx.parent_value;
     parent
@@ -611,6 +644,7 @@ pub fn parent_column<'a>(ctx: &ResolverContext<'a>, name: &str) -> async_graphql
         })
 }
 
+#[cfg(feature = "postgres")]
 fn row_columns(schema: &rusuna::Schema) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
     let sdl = schema.expanded_sdl("admin").map_err(Error::Schema)?;
     let document =
@@ -773,6 +807,7 @@ fn coded(message: impl Into<String>, code: &'static str) -> async_graphql::Error
     async_graphql::Error::new(message).extend_with(|_, e| e.set("code", code))
 }
 
+#[cfg(feature = "postgres")]
 fn execution_error(error: &rusuna_sqlx::Error) -> async_graphql::Error {
     let code = match error {
         rusuna_sqlx::Error::PermissionCheck => "permission-error",
@@ -795,6 +830,7 @@ struct Document<'a> {
     definitions: Vec<String>,
     variables: serde_json::Map<String, Json>,
     omit_null: bool,
+    #[cfg(feature = "postgres")]
     has_table_rest: bool,
 }
 
@@ -874,6 +910,7 @@ impl Document<'_> {
                 continue;
             }
             let key = (parent.to_string(), name.to_string());
+            #[cfg(feature = "postgres")]
             if let Some(projection) = self.catalog.extras.get(&key) {
                 self.has_table_rest |= projection.rest;
                 for column in &projection.columns {
@@ -900,6 +937,7 @@ impl Document<'_> {
     }
 }
 
+#[cfg(feature = "postgres")]
 fn render(
     shared: &Shared,
     root: &Root,
@@ -931,6 +969,7 @@ fn render(
 
 #[derive(Default)]
 struct State {
+    #[cfg(feature = "postgres")]
     transaction: Option<Transaction<'static, Postgres>>,
     failed: bool,
     keys: BTreeSet<String>,
@@ -963,6 +1002,7 @@ impl Slot {
         };
         if result.is_err() {
             state.failed = true;
+            #[cfg(feature = "postgres")]
             if let Some(transaction) = state.transaction.take() {
                 transaction
                     .rollback()
@@ -993,6 +1033,7 @@ fn session<'a>(
     Ok(session)
 }
 
+#[cfg(feature = "postgres")]
 async fn subscribe<'a>(
     shared: &Shared,
     root: &Root,
@@ -1035,6 +1076,7 @@ async fn subscribe<'a>(
     ))
 }
 
+#[cfg(feature = "postgres")]
 fn subscription_field(shared: &Arc<Shared>, root: &Root) -> SubscriptionField {
     let definition = &root.definition;
     let mut field = SubscriptionField::new(
@@ -1059,6 +1101,7 @@ fn subscription_field(shared: &Arc<Shared>, root: &Root) -> SubscriptionField {
     field
 }
 
+#[cfg(feature = "postgres")]
 async fn resolve_root(
     shared: &Shared,
     root: &Root,
@@ -1116,16 +1159,30 @@ async fn resolve_root(
         .await
 }
 
-fn root_field(shared: &Arc<Shared>, root: &Root) -> Field {
+fn root_field(shared: &Arc<Shared>, root: &Root) -> Option<Field> {
     let definition = &root.definition;
     let owner = match root.operation {
         Operation::Query => &shared.query,
         Operation::Mutation => &shared.mutation,
+        #[cfg(feature = "postgres")]
         Operation::Subscription => unreachable!(),
     };
     if let Some(rest) = rest_source::RestRuntime::field(shared, owner, definition) {
-        return rest;
+        return Some(rest);
     }
+    #[cfg(feature = "postgres")]
+    {
+        Some(table_field(shared, root))
+    }
+    #[cfg(not(feature = "postgres"))]
+    {
+        None
+    }
+}
+
+#[cfg(feature = "postgres")]
+fn table_field(shared: &Arc<Shared>, root: &Root) -> Field {
+    let definition = &root.definition;
     let mut field = Field::new(
         definition.name.node.to_string(),
         type_ref(&definition.ty.node),
@@ -1148,18 +1205,18 @@ fn root_field(shared: &Arc<Shared>, root: &Root) -> Field {
     field
 }
 
-struct Transactions;
+struct Execution;
 
-impl ExtensionFactory for Transactions {
+impl ExtensionFactory for Execution {
     fn create(&self) -> Arc<dyn Extension> {
-        Arc::new(TransactionExtension)
+        Arc::new(ExecutionExtension)
     }
 }
 
-struct TransactionExtension;
+struct ExecutionExtension;
 
 #[async_trait::async_trait]
-impl Extension for TransactionExtension {
+impl Extension for ExecutionExtension {
     async fn prepare_request(
         &self,
         ctx: &ExtensionContext<'_>,
@@ -1221,11 +1278,15 @@ impl Extension for TransactionExtension {
         let mut data = Data::default();
         data.insert(slot.clone());
         let mut response = next.run_with_data(ctx, operation_name, data).await;
-        let mut state = slot.state.lock().await;
+        let state = slot.state.lock().await;
+        #[cfg(feature = "postgres")]
+        let mut state = state;
+        #[cfg(feature = "postgres")]
         let transaction = state.transaction.take();
         if state.failed {
             response.data = Value::Null;
         }
+        #[cfg(feature = "postgres")]
         if let Some(transaction) = transaction {
             let result = if response.errors.is_empty() {
                 transaction.commit().await

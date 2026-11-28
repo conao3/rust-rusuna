@@ -16,7 +16,6 @@ use std::time::Duration;
 use support::{database, post, request, serve};
 use tokio::net::TcpListener;
 
-const POKEAPI: &str = include_str!("../../rusuna-axum/examples/pokeapi.graphql");
 const API: &str = r#"
     scalar JSON
     enum Status { draft paid }
@@ -112,10 +111,6 @@ struct Counts {
 
 type Observed = Arc<Mutex<Counts>>;
 
-fn fixture(text: &str) -> Json {
-    serde_json::from_str(text).unwrap()
-}
-
 async fn upstream(
     State(counts): State<Observed>,
     method: Method,
@@ -141,31 +136,19 @@ async fn upstream(
             AxumJson(true).into_response()
         };
     }
-    let is_detail = path.starts_with("/pokemon/") && path != "/pokemon/";
     let is_score = path.starts_with("/score/");
     let calls = {
         let mut counts = counts.lock().unwrap();
         let calls = counts.paths.entry(path.into()).or_default();
         *calls += 1;
         let calls = *calls;
-        if is_detail || is_score {
+        if is_score {
             counts.detail_in_flight += 1;
             counts.max_detail_in_flight = counts.max_detail_in_flight.max(counts.detail_in_flight);
         }
         calls
     };
     let body = match path {
-        "/pokemon/" => {
-            assert_eq!(uri.query(), Some("limit=20&offset=0"));
-            fixture(include_str!("fixtures/pokeapi/list.json"))
-        }
-        _ if is_detail => {
-            tokio::time::sleep(Duration::from_millis(75)).await;
-            counts.lock().unwrap().detail_in_flight -= 1;
-            let mut pokemon = fixture(include_str!("fixtures/pokeapi/pokemon.json"));
-            pokemon["name"] = json!(path.split('/').nth(2).unwrap());
-            pokemon
-        }
         _ if is_score => {
             tokio::time::sleep(Duration::from_millis(75)).await;
             counts.lock().unwrap().detail_in_flight -= 1;
@@ -186,9 +169,6 @@ async fn upstream(
                 .map(|id| json!({"id": id, "label": format!("score {id}")})).collect::<Vec<_>>()})
         }
         "/account-ids" => json!([{"id": 1}, {"id": 3}, {"id": 5}]),
-        "/pokemon-species/bulbasaur/" => fixture(include_str!("fixtures/pokeapi/species.json")),
-        "/type/grass/" => fixture(include_str!("fixtures/pokeapi/grass.json")),
-        "/type/poison/" => fixture(include_str!("fixtures/pokeapi/poison.json")),
         "/echo" => json!({"query": uri.query()}),
         _ if path.starts_with("/scope/") => {
             let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
@@ -307,63 +287,6 @@ fn extensions(response: &Json, path: Json) -> &Json {
         .iter()
         .find(|error| error["path"] == path)
         .unwrap_or_else(|| panic!("{path}: {response}"))["extensions"]
-}
-
-#[tokio::test]
-async fn pokeapi_runs_without_a_pool_and_deduplicates_with_a_concurrency_limit() {
-    let (base, observed) = server().await;
-    let schema = role_schema(
-        POKEAPI,
-        "anonymous",
-        &[config("pokeapi", &base).concurrency(2)],
-    );
-    let address = serve(HashMap::from([("anonymous".into(), schema)])).await;
-    let headers = [("x-hasura-role", "anonymous".into())];
-    let query = r#"{
-      pokemons {
-        name
-        details { id baseExperience species { details { captureRate } } types { type { details { id name } } } }
-        again: details { abilities { isHidden ability { name } } stats { baseStat } }
-      }
-      pokemon(name: "bulbasaur") { name height weight }
-    }"#;
-    let response = post(address, &headers, &json!({"query": query})).await;
-    assert_eq!(response["errors"], Json::Null, "{response}");
-    assert_eq!(
-        response["data"]["pokemon"],
-        json!({"name":"bulbasaur", "height":7, "weight":69})
-    );
-    let list = response["data"]["pokemons"].as_array().unwrap();
-    assert_eq!(list.len(), 3);
-    assert_eq!(
-        list[0],
-        json!({"name": "bulbasaur", "details": {"id": 1, "baseExperience": 64,
-        "species": {"details": {"captureRate": 45}}, "types": [{"type":{"details":{"id":12,"name":"grass"}}}, {"type":{"details":{"id":4,"name":"poison"}}}]},
-        "again": {"abilities": [{"isHidden":false, "ability":{"name":"overgrow"}}], "stats": [{"baseStat":45}]}})
-    );
-    {
-        let counts = observed.lock().unwrap();
-        for path in [
-            "/pokemon/",
-            "/pokemon/bulbasaur/",
-            "/pokemon/ivysaur/",
-            "/pokemon/venusaur/",
-            "/pokemon-species/bulbasaur/",
-            "/type/grass/",
-            "/type/poison/",
-        ] {
-            assert_eq!(counts.paths.get(path), Some(&1), "{path}");
-        }
-        assert_eq!(counts.max_detail_in_flight, 2);
-    }
-    let response = post(
-        address,
-        &headers,
-        &json!({"query": "{ pokemon(name: \"bulbasaur\") { name } }"}),
-    )
-    .await;
-    assert_eq!(response["data"]["pokemon"]["name"], "bulbasaur");
-    assert_eq!(observed.lock().unwrap().paths["/pokemon/bulbasaur/"], 2);
 }
 
 async fn api_sources(base: &str) -> Vec<RestSource> {

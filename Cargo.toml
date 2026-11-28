@@ -34,7 +34,7 @@ rusuna = { path = ".", version = "0.3.0" }
 rusuna-http-client = { path = "crates/rusuna-http-client", version = "0.3.0" }
 rusuna-sqlx = { path = "crates/rusuna-sqlx", version = "0.3.0" }
 rusuna-events = { path = "crates/rusuna-events", version = "0.3.0" }
-rusuna-async-graphql = { path = "crates/rusuna-async-graphql", version = "0.3.0" }
+rusuna-async-graphql = { path = "crates/rusuna-async-graphql", version = "0.3.0", default-features = false }
 rusuna-axum = { path = "crates/rusuna-axum", version = "0.3.0" }
 async-graphql = { version = "7.2.1", default-features = false, features = ["dynamic-schema"] }
 async-graphql-axum = "7.2.1"

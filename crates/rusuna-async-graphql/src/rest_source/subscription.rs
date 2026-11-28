@@ -143,10 +143,12 @@ fn validate(
         ));
     }
     let mut selections = vec![(named(&definition.ty.node), ctx.ctx.field())];
+    #[cfg(feature = "postgres")]
     let catalog = shared.schema.rest_catalog();
     while let Some((owner, parent)) = selections.pop() {
         for field in parent.selection_set() {
             let key = (owner.into(), field.name().into());
+            #[cfg(feature = "postgres")]
             if catalog.relations.contains_key(&key) {
                 return Err(coded(
                     "subscriptions cannot select REST-to-table relationships",
