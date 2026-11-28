@@ -66,6 +66,10 @@ pub(super) fn directives<'a>(
                 "null_when",
                 "null_fault",
                 "roles",
+                "batch",
+                "filter",
+                "paginate",
+                "subscribe",
             ],
             "rest" => &[
                 "source",

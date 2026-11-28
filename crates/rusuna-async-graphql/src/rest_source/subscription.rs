@@ -71,7 +71,7 @@ impl Group {
             let source = self.source.clone();
             let headers = self.headers.clone();
             async move {
-                get(&calls, key.call.clone(), &source, &key.call.uri, &headers).await;
+                get(&calls, key.call.clone(), &source, &headers).await;
                 Instant::now()
             }
             .boxed()
@@ -171,35 +171,64 @@ fn subscribe<'a>(
     validate(&shared, &definition, &ctx)?;
     let state = ctx.ctx.data::<RestRequest>()?;
     let session = session(&shared.role, &ctx)?;
-    let field = &shared.schema.rest_catalog().fields
-        [&(shared.query.clone(), definition.name.node.to_string())];
-    let source = &shared.rest.sources[&field.source];
-    filter::Plan::new(&shared, &ctx, field, session)?;
+    let catalog = shared.schema.rest_catalog();
+    let field_key = (shared.query.clone(), definition.name.node.to_string());
+    let field = &catalog.fields[&field_key];
+    let soap = shared.rest.soap_execution(catalog, &field_key);
+    let source = match &soap {
+        Some(soap) => soap.transport(),
+        None => &shared.rest.sources[&field.source],
+    };
+    filter::Plan::new(&shared, &ctx, field, session, soap.is_some())?;
+    let headers = source.headers(session, ctx.data_opt::<ClientHeaders>())?;
     let arguments = definition
         .arguments
         .iter()
+        .filter(|argument| {
+            soap.is_none()
+                || soap
+                    .as_ref()
+                    .unwrap()
+                    .soap
+                    .arguments
+                    .iter()
+                    .any(|input| input.name == argument.node.name.node.as_str())
+        })
         .filter_map(|argument| {
             let name = argument.node.name.node.to_string();
             shared
                 .rest
-                .argument_value(&ctx, state, &argument.node, false)
+                .argument_value(&ctx, state, &argument.node, soap.is_some())
                 .map(|value| value.map(|value| (name, value)))
                 .transpose()
         })
         .collect::<async_graphql::Result<BTreeMap<_, _>>>()?;
-    let uri = source.uri(
-        field,
-        |name| Ok(arguments.get(name).cloned().unwrap_or(Json::Null)),
-        session,
-        &[],
-    )?;
-    let uri = paginate::first_uri(field, &uri)?;
-    let headers = source.headers(session, ctx.data_opt::<ClientHeaders>())?;
+    let value = |name: &str| Ok(arguments.get(name).cloned().unwrap_or(Json::Null));
+    let (call, headers) = if let Some(soap) = &soap {
+        soap.page_request(
+            &headers,
+            |name| Ok(arguments.get(name).cloned()),
+            |template| {
+                Ok(render(template, value, session, Render::Xml)?
+                    .into_iter()
+                    .next())
+            },
+            None,
+        )?
+    } else {
+        let uri = source.uri(field, value, session, &[])?;
+        let uri = paginate::first_uri(field, &uri)?;
+        (Call::new(source, uri, &headers, None), headers)
+    };
     let group = source.polls.group(
         source,
         Key {
-            call: Call::new(source, uri, &headers, None),
-            arguments,
+            arguments: if call.soap.is_some() {
+                BTreeMap::new()
+            } else {
+                arguments
+            },
+            call,
             interval: source.poll_interval,
         },
         headers,
@@ -215,6 +244,7 @@ fn subscribe<'a>(
                 let poll = group.next(previous.as_ref()).await;
                 *state.calls.lock().unwrap() = poll.calls.clone();
                 state.null_paths.lock().unwrap().clear();
+                state.prepared.lock().unwrap().clear();
                 let value = match shared
                     .rest
                     .call(&shared, &shared.query, &definition, &ctx, state, None)

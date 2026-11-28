@@ -299,10 +299,15 @@ fn body_template(
     }
 }
 
-fn pagination(value: &Positioned<ConstValue>) -> Result<RestPagination, Error> {
-    let invalid = |message| error(value.pos, message);
+pub(super) fn pagination(
+    value: &Positioned<ConstValue>,
+    soap: bool,
+) -> Result<RestPagination, Error> {
+    let value_pos = value.pos;
+    let directive = if soap { "@soap" } else { "@rest" };
+    let invalid = |message| error(value.pos, format!("{directive} {message}"));
     let ConstValue::Object(options) = &value.node else {
-        return Err(invalid("@rest paginate must be an object"));
+        return Err(invalid("paginate must be an object"));
     };
     let positive = |value: &ConstValue| match value {
         ConstValue::Number(number) => number
@@ -311,18 +316,21 @@ fn pagination(value: &Positioned<ConstValue>) -> Result<RestPagination, Error> {
             .filter(|&number| number > 0),
         _ => None,
     };
+    let parameter = if soap { "element" } else { "query" };
     let query = |value: Option<&ConstValue>| match value {
-        Some(ConstValue::String(query)) if !query.is_empty() => Ok(query.clone()),
-        _ => Err(invalid(
-            "@rest pagination requires a nonempty query parameter name",
-        )),
+        Some(ConstValue::String(query))
+            if !query.is_empty() && (!soap || soap::valid_xml_name(query)) =>
+        {
+            Ok(query.clone())
+        }
+        _ => Err(invalid("pagination requires a valid parameter name")),
     };
     let max_pages = options
         .get("max_pages")
         .map(|value| {
             positive(value)
                 .filter(|&value| value <= 1000)
-                .ok_or_else(|| invalid("@rest max_pages must be an integer from 1 through 1000"))
+                .ok_or_else(|| invalid("max_pages must be an integer from 1 through 1000"))
         })
         .transpose()?
         .unwrap_or(10);
@@ -331,42 +339,115 @@ fn pagination(value: &Positioned<ConstValue>) -> Result<RestPagination, Error> {
         .filter(|(name, _)| name.as_str() != "max_pages");
     let mode = match (modes.next(), modes.next()) {
         (Some((name, value)), None) => match (name.as_str(), value) {
-            ("link", ConstValue::Boolean(true)) => RestPaginationMode::Link,
+            ("link", ConstValue::Boolean(true)) if !soap => RestPaginationMode::Link,
             ("cursor", ConstValue::Object(cursor)) if cursor.len() == 2 => {
                 let Some(ConstValue::List(next)) = cursor.get("next") else {
-                    return Err(invalid("@rest cursor next must be a list of strings"));
+                    return Err(invalid("cursor next must be a list of strings"));
                 };
-                let next = next
+                let next: Vec<String> = next
                     .iter()
                     .map(|key| match key {
                         ConstValue::String(key) => Ok(key.clone()),
-                        _ => Err(invalid("@rest cursor next must be a list of strings")),
+                        _ => Err(invalid("cursor next must be a list of strings")),
                     })
                     .collect::<Result<_, _>>()?;
+                if soap {
+                    for name in &next {
+                        soap::check_name(name, value_pos)?;
+                    }
+                }
                 RestPaginationMode::Cursor {
                     next,
-                    query: query(cursor.get("query"))?,
+                    query: query(cursor.get(parameter))?,
                 }
             }
             ("offset", ConstValue::Object(offset)) if offset.len() == 2 => {
                 let size = offset
                     .get("size")
                     .and_then(positive)
-                    .ok_or_else(|| invalid("@rest offset size must be a positive integer"))?;
+                    .ok_or_else(|| invalid("offset size must be a positive integer"))?;
                 RestPaginationMode::Offset {
-                    query: query(offset.get("query"))?,
+                    query: query(offset.get(parameter))?,
                     size,
                 }
             }
             _ => return Err(invalid("invalid @rest pagination mode")),
         },
         _ => {
-            return Err(invalid(
-                "@rest paginate requires exactly one pagination mode",
-            ));
+            return Err(invalid("paginate requires exactly one pagination mode"));
         }
     };
     Ok(RestPagination { mode, max_pages })
+}
+
+pub(super) fn batch(d: &ConstDirective, parameter: &str) -> Result<Option<RestBatch>, Error> {
+    let Some(value) = d.get_argument("batch") else {
+        return Ok(None);
+    };
+    let invalid = |message| error(value.pos, format!("@{} batch {message}", d.name.node));
+    let ConstValue::Object(batch) = &value.node else {
+        return Err(invalid("must be an object"));
+    };
+    if batch.len() != 3 {
+        return Err(invalid("requires exactly three arguments"));
+    }
+    let name = |key: &str| match batch.get(key) {
+        Some(ConstValue::String(name)) if !name.is_empty() => Ok(name.clone()),
+        _ => Err(error(
+            value.pos,
+            format!("@{} batch requires a nonempty string {key}", d.name.node),
+        )),
+    };
+    let max_size = match batch.get("max_size") {
+        Some(ConstValue::Number(size)) => size.as_u64().and_then(|size| usize::try_from(size).ok()),
+        _ => None,
+    }
+    .filter(|&size| size > 0)
+    .ok_or_else(|| invalid("max_size must be a positive integer"))?;
+    Ok(Some(RestBatch {
+        query: name(parameter)?,
+        key: name("key")?,
+        max_size,
+    }))
+}
+
+pub(super) fn filter(
+    d: &ConstDirective,
+    field: &FieldDefinition,
+    table: bool,
+) -> Result<bool, Error> {
+    let invalid = |message| error(d.name.pos, format!("@{} {message}", d.name.node));
+    match d.get_argument("filter").map(|value| &value.node) {
+        None | Some(ConstValue::Boolean(false)) => Ok(false),
+        Some(ConstValue::Boolean(true)) => {
+            if table
+                || !matches!(&field.ty.node.base, BaseType::List(inner) if matches!(inner.base, BaseType::Named(_)))
+            {
+                return Err(invalid(
+                    "filter requires a list of response objects on a root or nested field",
+                ));
+            }
+            if field
+                .arguments
+                .iter()
+                .any(|arg| FILTER_ARGUMENTS.contains(&arg.node.name.node.as_str()))
+            {
+                return Err(invalid("filter argument collides with a declared argument"));
+            }
+            Ok(true)
+        }
+        _ => Err(invalid("filter must be a boolean")),
+    }
+}
+
+pub(super) fn subscribe(d: &ConstDirective, query_root: bool) -> Result<bool, Error> {
+    let invalid = |message| error(d.name.pos, format!("@{} {message}", d.name.node));
+    match d.get_argument("subscribe").map(|value| &value.node) {
+        None | Some(ConstValue::Boolean(false)) => Ok(false),
+        Some(ConstValue::Boolean(true)) if query_root => Ok(true),
+        Some(ConstValue::Boolean(true)) => Err(invalid("subscribe applies to query roots")),
+        _ => Err(invalid("subscribe must be a boolean")),
+    }
 }
 
 fn definition(
@@ -451,34 +532,12 @@ fn definition(
             format!("the required column name {column} is longer than 54 bytes"),
         ));
     }
-    let batch = if let Some(value) = d.get_argument("batch") {
-        let ConstValue::Object(batch) = &value.node else {
-            return Err(invalid("@rest batch must be an object"));
-        };
+    let batch = batch(d, "query")?;
+    if let Some(batch) = &batch {
         if !table || columns.len() != 1 {
             return Err(invalid(
                 "@rest batch requires a table field with one parent column",
             ));
-        }
-        let name = |key: &str| match batch.get(key) {
-            Some(ConstValue::String(name)) if !name.is_empty() => Ok(name.clone()),
-            _ => Err(error(
-                d.name.pos,
-                format!("@rest batch requires a nonempty string {key}"),
-            )),
-        };
-        let parameter = name("query")?;
-        let key = name("key")?;
-        let max_size = match batch.get("max_size") {
-            Some(ConstValue::Number(size)) => {
-                size.as_u64().and_then(|size| usize::try_from(size).ok())
-            }
-            _ => None,
-        }
-        .filter(|&size| size > 0)
-        .ok_or_else(|| invalid("@rest batch max_size must be a positive integer"))?;
-        if batch.len() != 3 {
-            return Err(invalid("unknown @rest batch argument"));
         }
         if path
             .iter()
@@ -487,20 +546,13 @@ fn definition(
                 .iter()
                 .filter(|(_, template)| template_fields(template).next().is_some())
                 .map(|(name, _)| name.as_str())
-                .ne([parameter.as_str()])
+                .ne([batch.query.as_str()])
         {
             return Err(invalid(
                 "@rest batch requires one parent marker in its query parameter",
             ));
         }
-        Some(RestBatch {
-            query: parameter,
-            key,
-            max_size,
-        })
-    } else {
-        None
-    };
+    }
     let result = match d.get_argument("result").map(|value| &value.node) {
         None => Vec::new(),
         Some(ConstValue::List(values)) => values
@@ -512,37 +564,8 @@ fn definition(
             .collect::<Result<_, _>>()?,
         _ => return Err(invalid("@rest result must be a list of strings")),
     };
-    let filter = match d.get_argument("filter").map(|value| &value.node) {
-        None | Some(ConstValue::Boolean(false)) => false,
-        Some(ConstValue::Boolean(true)) => {
-            if table
-                || !matches!(&field.ty.node.base, BaseType::List(inner) if matches!(inner.base, BaseType::Named(_)))
-            {
-                return Err(invalid(
-                    "@rest filter requires a list root or a REST-to-REST list field",
-                ));
-            }
-            if field
-                .arguments
-                .iter()
-                .any(|arg| FILTER_ARGUMENTS.contains(&arg.node.name.node.as_str()))
-            {
-                return Err(invalid(
-                    "declared argument collides with an @rest filter argument",
-                ));
-            }
-            true
-        }
-        _ => return Err(invalid("@rest filter must be a boolean")),
-    };
-    let subscribe = match d.get_argument("subscribe").map(|value| &value.node) {
-        None | Some(ConstValue::Boolean(false)) => false,
-        Some(ConstValue::Boolean(true)) if query_root => true,
-        Some(ConstValue::Boolean(true)) => {
-            return Err(invalid("@rest subscribe applies to GET query roots"));
-        }
-        _ => return Err(invalid("@rest subscribe must be a boolean")),
-    };
+    let filter = filter(d, field, table)?;
+    let subscribe = subscribe(d, query_root)?;
     let paginate = d
         .get_argument("paginate")
         .map(|value| {
@@ -552,7 +575,7 @@ fn definition(
             if batch.is_some() {
                 return Err(invalid("@rest paginate and batch cannot share a field"));
             }
-            pagination(value)
+            pagination(value, false)
         })
         .transpose()?;
     Ok(RestField {
@@ -705,9 +728,11 @@ pub(super) fn load(
             );
         }
     }
-    let mut pending: Vec<_> = fields(&objects[query].node)
-        .iter()
-        .chain(mutation.into_iter().flat_map(|ty| fields(&ty.node)))
+    let mut pending: Vec<_> = std::iter::once(query)
+        .chain(mutation.map(|_| "Mutation"))
+        .chain(objects_reached.iter().copied())
+        .chain(tables.iter().copied())
+        .flat_map(|owner| fields(&objects[owner].node))
         .filter(|f| soap::has_soap(&f.node))
         .map(|f| named(&f.node.ty.node))
         .collect();
@@ -717,7 +742,19 @@ pub(super) fn load(
             pending.extend(
                 fields(&objects[name].node)
                     .iter()
-                    .filter(|f| !has_rest(&f.node))
+                    .filter(|f| {
+                        !f.node.directives.iter().any(|d| {
+                            matches!(
+                                d.node.name.node.as_str(),
+                                "rest"
+                                    | "soap"
+                                    | "relation"
+                                    | "remote_relation"
+                                    | "body"
+                                    | "response_header"
+                            )
+                        })
+                    })
                     .map(|f| named(&f.node.ty.node)),
             );
         }
@@ -756,12 +793,6 @@ pub(super) fn load(
                     }
                 } else {
                     directives(std::slice::from_ref(directive), &["permission"])?;
-                    if soap_objects.contains(owner) {
-                        return Err(error(
-                            directive.pos,
-                            "SOAP response types do not support @permission",
-                        ));
-                    }
                     catalog.filter_types.insert(owner.into());
                 }
             }
@@ -804,13 +835,13 @@ pub(super) fn load(
                 if root {
                     &["rest", "soap", "xml", "column"]
                 } else if table {
-                    &["rest"]
-                } else if soap_objects.contains(owner) {
-                    &["soap", "column", "xml"]
+                    &["rest", "soap", "column", "xml"]
                 } else {
                     &[
                         "rest",
+                        "soap",
                         "column",
+                        "xml",
                         "relation",
                         "remote_relation",
                         "body",
@@ -819,7 +850,9 @@ pub(super) fn load(
                 },
             )?;
             if let Some(directive) = d.get("xml") {
-                if root && !d.contains_key("soap") {
+                if !d.contains_key("soap")
+                    && (root || table || !soap_objects.contains(owner) || d.contains_key("rest"))
+                {
                     return Err(error(f.pos, "@xml applies to SOAP output fields"));
                 }
                 let mapping = soap::xml(directive, Some(&f.node.ty.node), scalar_output(target))?;
@@ -892,6 +925,11 @@ pub(super) fn load(
                     ));
                 }
                 let response = if d.contains_key("body") {
+                    if soap_objects.contains(owner)
+                        && !matches!(&f.node.ty.node.base, BaseType::Named(name) if name == "JSON")
+                    {
+                        return Err(error(f.pos, "SOAP @body requires a JSON field"));
+                    }
                     RestResponseField::Body
                 } else {
                     if directive.arguments.len() != 1
@@ -939,8 +977,24 @@ pub(super) fn load(
                 } else {
                     args.union(&parent_names).copied().collect()
                 };
-                let (field, mut spec) =
-                    soap::definition(directive, &f.node, &names, arguments, &soap_scalar)?;
+                let (field, mut spec) = soap::definition(
+                    directive,
+                    &f.node,
+                    &names,
+                    arguments,
+                    &soap_scalar,
+                    soap::Placement {
+                        table,
+                        query: owner == query,
+                        mutation,
+                    },
+                )?;
+                if attribute.is_some() && (field.batch.is_some() || field.paginate.is_some()) {
+                    return Err(error(
+                        f.pos,
+                        "SOAP attribute operations cannot use batch or paginate",
+                    ));
+                }
                 if let Some(mapping) = attribute {
                     let name = d
                         .get("column")
@@ -949,8 +1003,16 @@ pub(super) fn load(
                     soap::check_attribute_name(&name, mapping, f.pos)?;
                     spec.response_attribute = Some(name);
                 }
-                catalog.soap_fields.insert(key.clone(), spec);
-                catalog.fields.insert(key, field);
+                catalog.soap_fields.insert(key, spec);
+                register_field(
+                    &mut catalog,
+                    owner,
+                    f,
+                    fields,
+                    &objects_reached,
+                    field,
+                    root,
+                )?;
             } else if let Some(directive) = d.get("rest") {
                 if d.contains_key("column") {
                     return Err(error(f.pos, "@rest and @column apply to different fields"));
@@ -966,34 +1028,7 @@ pub(super) fn load(
                     table,
                     owner == query,
                 )?;
-                if spec.filter {
-                    if !objects_reached.contains(target) {
-                        return Err(error(f.pos, "@rest filter requires a list of REST objects"));
-                    }
-                    catalog.filter_types.insert(target.into());
-                    if root {
-                        let aggregate_name = format!("{name}_aggregate");
-                        if fields
-                            .iter()
-                            .any(|field| field.node.name.node == aggregate_name.as_str())
-                        {
-                            return Err(error(
-                                f.pos,
-                                "generated REST aggregate root collides with a declared field",
-                            ));
-                        }
-                        catalog.aggregate_types.insert(target.into());
-                        catalog.fields.insert(
-                            (owner.into(), aggregate_name),
-                            RestField {
-                                aggregate: true,
-                                subscribe: false,
-                                ..spec.clone()
-                            },
-                        );
-                    }
-                }
-                catalog.fields.insert((owner.into(), name.into()), spec);
+                register_field(&mut catalog, owner, f, fields, &objects_reached, spec, root)?;
             } else {
                 if !f.node.arguments.is_empty() {
                     return Err(error(f.pos, "only @rest fields take arguments"));
@@ -1045,9 +1080,33 @@ pub(super) fn load(
             {
                 return Err(error(
                     field.pos,
-                    "types with @body or @response_header must be returned directly by @rest",
+                    "types with @body or @response_header must be returned directly by @rest or @soap",
                 ));
             }
+        }
+    }
+    for (key, field) in &mut catalog.fields {
+        if let Some(batch) = field.batch.as_mut()
+            && catalog.soap_fields.contains_key(key)
+        {
+            let columns = catalog.objects.get(named(&field.output));
+            let scalar = |column: &RestColumn| matches!(&column.ty.base, BaseType::Named(name) if soap_scalar(name));
+            let key_field = columns.and_then(|columns| {
+                if columns.get(&batch.key).is_some_and(scalar) {
+                    return Some(batch.key.clone());
+                }
+                let mut names = columns
+                    .iter()
+                    .filter(|(_, column)| column.key == batch.key && scalar(column));
+                let (name, _) = names.next()?;
+                names.next().is_none().then(|| name.clone())
+            });
+            batch.key = key_field.ok_or_else(|| {
+                error(
+                    objects[&key.0].pos,
+                    "@soap batch key must identify a scalar field of the response object",
+                )
+            })?;
         }
     }
     let mut reached_inputs = BTreeSet::new();
@@ -1134,6 +1193,61 @@ pub(super) fn load(
         }
     }
     Ok(catalog)
+}
+
+fn register_field(
+    catalog: &mut RestCatalog,
+    owner: &str,
+    field: &Positioned<FieldDefinition>,
+    declared: &[Positioned<FieldDefinition>],
+    objects_reached: &BTreeSet<&str>,
+    spec: RestField,
+    root: bool,
+) -> Result<(), Error> {
+    let name = field.node.name.node.as_str();
+    let target = named(&spec.output);
+    let key = (owner.to_owned(), name.to_owned());
+    if spec.filter {
+        if !objects_reached.contains(target) {
+            return Err(error(
+                field.pos,
+                "filter requires a list of response objects",
+            ));
+        }
+        catalog.filter_types.insert(target.into());
+        if root {
+            let aggregate_name = format!("{name}_aggregate");
+            if declared
+                .iter()
+                .any(|field| field.node.name.node == aggregate_name.as_str())
+            {
+                return Err(error(
+                    field.pos,
+                    "generated aggregate root collides with a declared field",
+                ));
+            }
+            catalog.aggregate_types.insert(target.into());
+            let aggregate_key = (owner.into(), aggregate_name);
+            if let Some(soap) = catalog.soap_fields.get(&key) {
+                let soap = soap.clone();
+                let mapping = catalog.xml_fields.get(&key).cloned();
+                catalog.soap_fields.insert(aggregate_key.clone(), soap);
+                if let Some(mapping) = mapping {
+                    catalog.xml_fields.insert(aggregate_key.clone(), mapping);
+                }
+            }
+            catalog.fields.insert(
+                aggregate_key,
+                RestField {
+                    aggregate: true,
+                    subscribe: false,
+                    ..spec.clone()
+                },
+            );
+        }
+    }
+    catalog.fields.insert(key, spec);
+    Ok(())
 }
 
 pub(super) fn definitions(

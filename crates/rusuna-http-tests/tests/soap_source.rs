@@ -1,11 +1,19 @@
-use axum::Router;
+mod support;
+
+use async_graphql::Request;
 use axum::extract::State;
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use rusuna_async_graphql::{Builder, SoapSource, SoapVersion};
+use axum::{Json as AxumJson, Router};
+use futures_util::StreamExt;
+use rusuna::{Session, Value};
+use rusuna_async_graphql::{
+    Builder, ClientHeaders, RemoteSchema, RestSource, SoapSource, SoapVersion,
+};
 use serde_json::{Value as Json, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use support::database;
 use tokio::net::TcpListener;
 
 const SOAP11: &str = "http://schemas.xmlsoap.org/soap/envelope/";
@@ -46,6 +54,7 @@ const ORDER_SDL: &str = r#"
 #[derive(Debug)]
 struct Call {
     method: Method,
+    uri: Uri,
     headers: HeaderMap,
     body: String,
 }
@@ -57,10 +66,15 @@ async fn upstream(
     let respond = Arc::new(respond);
     let app = Router::new()
         .fallback(
-            move |State(calls): State<Arc<Mutex<Vec<Call>>>>, method: Method, headers, body| {
+            move |State(calls): State<Arc<Mutex<Vec<Call>>>>,
+                  method: Method,
+                  uri: Uri,
+                  headers,
+                  body| {
                 let mut calls = calls.lock().unwrap();
                 let call = Call {
                     method,
+                    uri,
                     headers,
                     body,
                 };
@@ -590,6 +604,819 @@ fn soap_sdl_rejects_unknown_and_incompatible_xml_arguments() {
             r#"{definition}
             type Query {{ read(value: Input): String @soap(source: "orders", operation: "Read", namespace: "urn:service") }}
         "#
+        );
+        assert!(rusuna::Schema::from_sdl(&sdl).is_err(), "{sdl}");
+    }
+}
+
+fn soap_reply(envelope: &str, operation: &str, children: &str) -> Response {
+    xml(
+        StatusCode::OK,
+        envelope,
+        &format!("<{operation}Response xmlns=\"urn:service\">{children}</{operation}Response>"),
+    )
+}
+
+fn user(owner: i64) -> Session {
+    Session::new("user")
+        .variable("x-hasura-user-id", Value::Int(owner))
+        .variable("owner", Value::Int(owner))
+}
+
+async fn query(schema: &async_graphql::dynamic::Schema, document: &str, session: Session) -> Json {
+    serde_json::to_value(schema.execute(Request::new(document).data(session)).await).unwrap()
+}
+
+#[tokio::test]
+async fn soap_and_rest_share_response_filters_permissions_and_aggregates() {
+    let (url, calls) = upstream(|call, _| {
+        if call.method == Method::GET {
+            return AxumJson(json!([
+                {"ID": "b", "Owner": 7, "Amount": 12, "Detail": {"Zone": "east"}},
+                {"ID": "z", "Owner": 9, "Amount": 1000, "Detail": {"Zone": "east"}},
+                {"ID": "a", "Owner": 7, "Amount": 20, "Detail": {"Zone": "east"}},
+                {"ID": "c", "Owner": 7, "Amount": 4, "Detail": {"Zone": "west"}}
+            ])).into_response();
+        }
+        soap_reply(SOAP11, "Search", concat!(
+            "<Row><ID>b</ID><Owner>7</Owner><Amount>12</Amount><Detail><Zone>east</Zone></Detail></Row>",
+            "<Row><ID>z</ID><Owner>9</Owner><Amount>1000</Amount><Detail><Zone>east</Zone></Detail></Row>",
+            "<Row><ID>a</ID><Owner>7</Owner><Amount>20</Amount><Detail><Zone>east</Zone></Detail></Row>",
+            "<Row><ID>c</ID><Owner>7</Owner><Amount>4</Amount><Detail><Zone>west</Zone></Detail></Row>"
+        ))
+    }).await;
+    let sdl = rusuna::Schema::from_sdl(
+        r#"
+        type Query {
+          soapRows: [Row!]! @soap(source: "api", operation: "Search", namespace: "urn:service",
+                                   result: ["Row"], filter: true, roles: ["user"])
+          restRows: [Row!]! @rest(source: "api", path: "/rows", filter: true, roles: ["user"])
+          soapOne: Row @soap(source: "api", operation: "Search", namespace: "urn:service",
+                              result: ["Row"], roles: ["user"])
+        }
+        type Row @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}},
+                             columns: ["id", "amount", "detail"], limit: 2) {
+          id: ID! @column(name: "ID")
+          owner: Int! @column(name: "Owner")
+          amount: Int! @column(name: "Amount")
+          detail: Detail! @column(name: "Detail")
+        }
+        type Detail { zone: String! @column(name: "Zone") }
+    "#,
+    )
+    .unwrap();
+    let schema = Builder::new(Arc::new(sdl), "user")
+        .soap(SoapSource::new("api", &url).unwrap())
+        .rest(RestSource::new("api", url.strip_suffix("/soap").unwrap()).unwrap())
+        .build()
+        .unwrap()
+        .schema()
+        .finish()
+        .unwrap();
+    for field in ["soapRows", "restRows"] {
+        let result = query(&schema, &format!(r#"{{
+            rows: {field}(where: {{detail: {{zone: {{_eq: "east"}}}}}},
+                           order_by: [{{amount: desc}}], offset: 1, limit: 1) {{ id amount }}
+            summary: {field}_aggregate(order_by: [{{amount: desc}}]) {{
+              nodes {{ id detail {{ zone }} }}
+              aggregate {{ count sum {{ amount }} avg {{ amount }} min {{ amount }} max {{ amount }} }}
+            }}
+        }}"#), user(7)).await;
+        assert_eq!(
+            result,
+            json!({"data": {
+                "rows": [{"id": "b", "amount": 12}],
+                "summary": {
+                    "nodes": [{"id": "a", "detail": {"zone": "east"}}, {"id": "b", "detail": {"zone": "east"}}],
+                    "aggregate": {"count": 3, "sum": {"amount": 36}, "avg": {"amount": 12.0},
+                                  "min": {"amount": 4}, "max": {"amount": 20}}
+                }
+            }})
+        );
+    }
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert_eq!(
+        query(&schema, "{ soapOne { id } }", user(9)).await,
+        json!({"data": {"soapOne": null}})
+    );
+    assert!(
+        query(&schema, "{ soapRows { owner } }", user(7))
+            .await
+            .get("errors")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn soap_relates_to_tables_and_runs_table_fields_in_nodes_and_returning() {
+    let (url, calls) = upstream(|call, _| {
+        if call.body.contains("<m:Parents ") {
+            return soap_reply(
+                SOAP11,
+                "Parents",
+                concat!(
+                    "<Row><Owner>7</Owner><Group>west</Group></Row>",
+                    "<Row><Owner>9</Owner><Group>east</Group></Row>"
+                ),
+            );
+        }
+        if call.body.contains("<m:Batch ") {
+            return soap_reply(
+                SOAP11,
+                "Batch",
+                concat!(
+                    "<Row><Key>c</Key><Owner>9</Owner><Label>private</Label></Row>",
+                    "<Row><Key>a</Key><Owner>7</Owner><Label>first</Label></Row>",
+                    "<Row><Key>b</Key><Owner>7</Owner><Label>second</Label></Row>"
+                ),
+            );
+        }
+        assert!(call.body.contains("<m:Code>new</m:Code>"), "{}", call.body);
+        soap_reply(SOAP11, "Detail", "<Label>inserted</Label>")
+    })
+    .await;
+    let pool = database("http_soap_tables", &[]).await;
+    sqlx::raw_sql(
+        "CREATE TABLE account (id integer PRIMARY KEY, owner integer NOT NULL, region text NOT NULL, code text);
+         INSERT INTO account VALUES (1, 7, 'west', 'a'), (2, 7, 'west', 'a'),
+             (3, 7, 'west', 'b'), (4, 9, 'west', 'hidden'), (5, 7, 'east', 'c'),
+             (6, 7, 'east', NULL);",
+    ).execute(&pool).await.unwrap();
+    let sdl = rusuna::Schema::from_sdl(r#"
+        type Query {
+          parents: [Parent!]! @soap(source: "api", operation: "Parents", namespace: "urn:service",
+                                    roles: ["user"], result: ["Row"], subscribe: true)
+          accounts: [Account!]! @list
+          accounts_aggregate: Account_aggregate! @aggregate(target: "Account")
+        }
+        type Parent @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["accounts"]) {
+          owner: Int! @column(name: "Owner")
+          region: String! @column(name: "Group")
+          accounts: [Account!]! @relation(columns: ["region"], references: ["region"])
+        }
+        type Account @table(name: "account") @primary_key(columns: ["id"])
+          @permission(role: "user", columns: ["id", "code", "region"], where: {owner: {_eq: "$owner"}},
+                      allow_aggregations: true) {
+          id: Int!
+          owner: Int!
+          region: String!
+          code: String
+          detail: String @soap(source: "api", operation: "Detail", namespace: "urn:service",
+                               roles: ["user"], body: {Code: "{{code}}"}, result: ["Label"])
+          batch: Detail @soap(source: "api", operation: "Batch", namespace: "urn:service",
+                               roles: ["user"], body: {Keys: "{{code}}"}, result: ["Row"],
+                               batch: {element: "Keys", key: "Key", max_size: 2})
+        }
+        type Detail @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["label"]) {
+          key: String! @column(name: "Key")
+          owner: Int! @column(name: "Owner")
+          label: String! @column(name: "Label")
+        }
+    "#).unwrap();
+    let builder = |role| {
+        Builder::new(Arc::new(sdl.clone()), role)
+            .soap(SoapSource::new("api", &url).unwrap())
+            .build()
+            .unwrap()
+            .schema()
+            .data(pool.clone())
+            .finish()
+            .unwrap()
+    };
+
+    let schema = builder("user");
+    assert_eq!(query(&schema, "{ parents { accounts(where: {id: {_gte: 2}}, order_by: [{id: desc}]) { id batch { label } } } }", user(7)).await,
+        json!({"data": {"parents": [{"accounts": [{"id": 3, "batch": {"label": "second"}}, {"id": 2, "batch": {"label": "first"}}]}]}}));
+    assert_eq!(query(&schema, "{ accounts_aggregate(order_by: [{id: asc}]) { aggregate { count } nodes { id batch { label } } } }", user(7)).await,
+        json!({"data": {"accounts_aggregate": {"aggregate": {"count": 5}, "nodes": [
+            {"id": 1, "batch": {"label": "first"}}, {"id": 2, "batch": {"label": "first"}},
+            {"id": 3, "batch": {"label": "second"}}, {"id": 5, "batch": null}, {"id": 6, "batch": null}
+        ]}}}));
+    let response = query(
+        &builder("admin"),
+        r#"mutation { insert_account: insert_Account(objects: [{id: 7, owner: 7, region: "north", code: "new"}]) {
+            returning { id detail }
+        } }"#,
+        Session::new("admin"),
+    )
+    .await;
+    assert_eq!(
+        response,
+        json!({"data": {"insert_account": {"returning": [{"id": 7, "detail": "inserted"}]}}})
+    );
+    let mut stream = schema.execute_stream(
+        Request::new("subscription { parents { accounts { batch { label } } } }").data(user(7)),
+    );
+    let response = serde_json::to_value(stream.next().await.unwrap()).unwrap();
+    assert_eq!(
+        response["errors"][0]["extensions"]["code"],
+        "validation-failed"
+    );
+    let calls = calls.lock().unwrap();
+    let batches: Vec<_> = calls
+        .iter()
+        .filter(|call| call.body.contains("<m:Batch "))
+        .collect();
+    assert_eq!(batches.len(), 3);
+    assert!(batches.iter().all(|call| !call.body.contains("hidden")));
+    assert_eq!(
+        batches
+            .iter()
+            .map(|call| call.body.matches("<m:Keys>").count())
+            .sum::<usize>(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn soap_remote_relations_receive_mapped_keys_from_permitted_rows() {
+    let (url, calls) = upstream(|call, _| {
+        if call.uri.path() == "/remote" {
+            let request: Json = serde_json::from_str(&call.body).unwrap();
+            assert_eq!(request["variables"], json!({"v0": 17}));
+            return AxumJson(json!({"data": {"r0": {"message": "item 17"}}})).into_response();
+        }
+        soap_reply(
+            SOAP11,
+            "Parents",
+            concat!(
+                "<Row><Key>17</Key><Owner>7</Owner></Row>",
+                "<Row><Key>98</Key><Owner>9</Owner></Row>",
+                "<Row><Key>17</Key><Owner>7</Owner></Row>"
+            ),
+        )
+    })
+    .await;
+    let sdl = rusuna::Schema::from_sdl(r#"
+        type Query { parents: [Parent!]! @soap(source: "api", operation: "Parents",
+                    namespace: "urn:service", roles: ["user"], result: ["Row"]) }
+        type Parent @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["label"]) {
+          id: Int! @column(name: "Key")
+          owner: Int! @column(name: "Owner")
+          label: Label @remote_relation(schema: "remote", field: "label", arguments: {id: "{{id}}"})
+        }
+    "#).unwrap();
+    let schema = Builder::new(Arc::new(sdl), "user")
+        .soap(SoapSource::new("api", &url).unwrap())
+        .remote(
+            RemoteSchema::new("remote", &url.replace("/soap", "/remote"))
+                .unwrap()
+                .sdl("type Query { label(id: Int!): Label } type Label { message: String! }")
+                .roles(["user"]),
+        )
+        .build()
+        .unwrap()
+        .schema()
+        .finish()
+        .unwrap();
+    assert_eq!(
+        query(&schema, "{ parents { label { message } } }", user(7)).await,
+        json!({"data": {"parents": [{"label": {"message": "item 17"}}, {"label": {"message": "item 17"}}]}})
+    );
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn mixed_sources_render_parent_values_deduplicate_and_report_source_errors() {
+    for (version, envelope) in [(SoapVersion::V1_1, SOAP11), (SoapVersion::V1_2, SOAP12)] {
+        let (url, calls) = upstream(move |call, _| {
+            if call.method == Method::GET {
+                return match call.uri.path() {
+                    "/parent" => AxumJson(json!({"WireID": "a&b"})).into_response(),
+                    "/rest" => {
+                        assert_eq!(call.uri.query(), Some("key=a%26b"));
+                        AxumJson(json!("rest")).into_response()
+                    }
+                    "/bad" => (StatusCode::BAD_GATEWAY, "failed").into_response(),
+                    other => panic!("unexpected REST path {other}"),
+                };
+            }
+            if call.body.contains("<m:Parent ") {
+                return soap_reply(envelope, "Parent", "<WireID>a&amp;b</WireID>");
+            }
+            assert!(
+                call.body.contains("<m:Key>a&amp;b</m:Key>"),
+                "{}",
+                call.body
+            );
+            if call.body.contains("<m:Child ") {
+                soap_reply(envelope, "Child", "<Value>soap</Value>")
+            } else {
+                (StatusCode::OK, "invalid envelope").into_response()
+            }
+        })
+        .await;
+        let sdl = rusuna::Schema::from_sdl(r#"
+            type Query {
+              soap: Parent @soap(source: "api", operation: "Parent", namespace: "urn:service")
+              rest: Parent @rest(source: "api", path: "/parent")
+            }
+            type Parent {
+              id: String! @column(name: "WireID")
+              rest: String @rest(source: "api", path: "/rest", query: {key: "{{id}}"})
+              soap: String @soap(source: "api", operation: "Child", namespace: "urn:service",
+                                 body: {Key: "{{id}}"}, result: ["Value"])
+              badSoap: String @soap(source: "api", operation: "Bad", namespace: "urn:service", body: {Key: "{{id}}"})
+              badRest: String @rest(source: "api", path: "/bad")
+            }
+        "#).unwrap();
+        let schema = Builder::new(Arc::new(sdl), "admin")
+            .soap(SoapSource::new("api", &url).unwrap().version(version))
+            .rest(RestSource::new("api", url.strip_suffix("/soap").unwrap()).unwrap())
+            .build()
+            .unwrap()
+            .schema()
+            .finish()
+            .unwrap();
+        let result = query(
+            &schema,
+            "{ soap { id rest soap again: soap badRest } rest { id soap badSoap } }",
+            Session::new("admin"),
+        )
+        .await;
+        assert_eq!(
+            result["data"],
+            json!({
+                "soap": {"id": "a&b", "rest": "rest", "soap": "soap", "again": "soap", "badRest": null},
+                "rest": {"id": "a&b", "soap": "soap", "badSoap": null}
+            })
+        );
+        let errors = result["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2);
+        for (path, code) in [
+            (["soap", "badRest"], "rest-source-error"),
+            (["rest", "badSoap"], "soap-source-error"),
+        ] {
+            assert!(
+                errors.iter().any(
+                    |error| error["path"] == json!(path) && error["extensions"]["code"] == code
+                ),
+                "{errors:?}"
+            );
+        }
+        assert_eq!(calls.lock().unwrap().len(), 6);
+    }
+}
+
+#[tokio::test]
+async fn soap_nested_batches_escape_distinct_keys_skip_nulls_and_report_each_failure() {
+    let (url, calls) = upstream(|call, _| {
+        if call.method == Method::GET {
+            return AxumJson(json!([{"Key": "a<&", "Owner": 7}, {"Key": "c", "Owner": 7}])).into_response();
+        }
+        if call.body.contains("<m:Parents ") {
+            return soap_reply(SOAP11, "Parents", concat!(
+                "<Row><Key>a&lt;&amp;</Key><Owner>7</Owner></Row>",
+                "<Row><Key>b</Key><Owner>7</Owner></Row>",
+                "<Row><Key>a&lt;&amp;</Key><Owner>7</Owner></Row>",
+                "<Row><Key>hidden</Key><Owner>9</Owner></Row>",
+                "<Row><Owner>7</Owner></Row>",
+                "<Row><Key>c</Key><Owner>7</Owner></Row>"
+            ));
+        }
+        assert!(!call.body.contains("hidden"));
+        if call.body.contains("<m:Keys>b</m:Keys>") {
+            assert!(call.body.contains("<m:Before>x</m:Before><m:Keys>a&lt;&amp;</m:Keys><m:Keys>b</m:Keys><m:After>y</m:After>"));
+            return xml(StatusCode::OK, SOAP11, "<s:Fault><faultcode>s:Server</faultcode></s:Fault>");
+        }
+        if call.body.contains("<m:Keys>c</m:Keys>") && !call.body.contains("a&lt;&amp;") {
+            return (StatusCode::BAD_GATEWAY, "bad gateway").into_response();
+        }
+        let mut response = soap_reply(SOAP11, "Lookup", concat!(
+            "<Item><WireKey>c</WireKey><Owner>9</Owner><Label>blocked</Label></Item>",
+            "<Item><WireKey>a&lt;&amp;</WireKey><Owner>7</Owner><Label>visible</Label></Item>"
+        ));
+        response.headers_mut().insert("x-origin", "batch".parse().unwrap());
+        response
+    }).await;
+    let sdl = rusuna::Schema::from_sdl(r#"
+        scalar JSON
+        type Query {
+          parents: [Parent!]! @soap(source: "api", operation: "Parents", namespace: "urn:service",
+                                    result: ["Row"], filter: true, roles: ["user"])
+          restParents: [Parent!]! @rest(source: "api", path: "/parents", roles: ["user"])
+        }
+        type Parent @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["key", "lookup"]) {
+          key: String @column(name: "Key")
+          owner: Int! @column(name: "Owner")
+          lookup: Item @soap(source: "api", operation: "Lookup", namespace: "urn:service",
+                             body: {Before: "x", Keys: "{{key}}", After: "y"},
+                             result: ["Item"], roles: ["user"],
+                             batch: {element: "Keys", key: "key", max_size: 2})
+        }
+        type Item @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["label", "raw", "origin"]) {
+          key: String! @column(name: "WireKey")
+          owner: Int! @column(name: "Owner")
+          label: String! @column(name: "Label")
+          raw: JSON! @body
+          origin: String @response_header(name: "x-origin")
+        }
+    "#).unwrap();
+    let schema = Builder::new(Arc::new(sdl), "user")
+        .soap(SoapSource::new("api", &url).unwrap())
+        .rest(RestSource::new("api", url.strip_suffix("/soap").unwrap()).unwrap())
+        .build()
+        .unwrap()
+        .schema()
+        .finish()
+        .unwrap();
+    let result = query(
+        &schema,
+        "{ parents { key lookup { label } alias: lookup { label } } }",
+        user(7),
+    )
+    .await;
+    let parents: Vec<_> = [Some("a<&"), Some("b"), Some("a<&"), None, Some("c")]
+        .into_iter()
+        .map(|key| json!({"key": key, "lookup": null, "alias": null}))
+        .collect();
+    assert_eq!(result["data"], json!({"parents": parents}));
+    let errors = result["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 8);
+    for (index, code) in [
+        (0, "soap-fault"),
+        (1, "soap-fault"),
+        (2, "soap-fault"),
+        (4, "soap-source-error"),
+    ] {
+        for field in ["lookup", "alias"] {
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error["path"] == json!(["parents", index, field])
+                        && error["extensions"]["code"] == code),
+                "{result}"
+            );
+        }
+    }
+    assert_eq!(calls.lock().unwrap().len(), 3);
+    let result = query(&schema, "{ restParents { lookup { label raw origin } } parents_aggregate(where: {key: {_neq: \"b\"}}) { nodes { lookup { label } } } }", user(7)).await;
+    assert_eq!(
+        result,
+        json!({"data": {
+            "restParents": [{"lookup": {"label": "visible", "raw": {"WireKey": "a<&", "Owner": "7", "Label": "visible"}, "origin": "batch"}}, {"lookup": null}],
+            "parents_aggregate": {"nodes": [{"lookup": {"label": "visible"}}, {"lookup": {"label": "visible"}}, {"lookup": null}]}
+        }})
+    );
+    assert_eq!(calls.lock().unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn soap_pagination_preserves_element_order_and_stops_at_repeated_requests_and_limits() {
+    let (url, calls) = upstream(|call, _| {
+        let xml = call.body.as_str();
+        if xml.contains("<m:Cursor ") {
+            if xml.contains("<m:After>") {
+                assert!(
+                    xml.contains(
+                        "<m:First>a</m:First><m:After>x&lt;&amp;</m:After><m:Last>b</m:Last>"
+                    ),
+                    "{xml}"
+                );
+                soap_reply(
+                    SOAP11,
+                    "Cursor",
+                    "<Row>2</Row><Meta><Next>x&lt;&amp;</Next></Meta>",
+                )
+            } else {
+                assert!(
+                    xml.contains("<m:First>a</m:First><m:Last>b</m:Last>"),
+                    "{xml}"
+                );
+                soap_reply(
+                    SOAP11,
+                    "Cursor",
+                    "<Row>1</Row><Meta><Next>x&lt;&amp;</Next></Meta>",
+                )
+            }
+        } else if xml.contains("<m:Offset ") {
+            if xml.contains("<m:Skip>0</m:Skip>") {
+                assert!(
+                    xml.contains("<m:before>a</m:before><m:Skip>0</m:Skip><m:after>b</m:after>"),
+                    "{xml}"
+                );
+                soap_reply(SOAP11, "Offset", "<Row>3</Row><Row>4</Row>")
+            } else {
+                assert!(
+                    xml.contains("<m:before>a</m:before><m:Skip>2</m:Skip><m:after>b</m:after>"),
+                    "{xml}"
+                );
+                soap_reply(SOAP11, "Offset", "<Row>5</Row>")
+            }
+        } else {
+            assert!(
+                xml.contains("<m:before>a</m:before><m:Skip>0</m:Skip>"),
+                "{xml}"
+            );
+            soap_reply(SOAP11, "Limited", "<Row>6</Row><Row>7</Row>")
+        }
+    })
+    .await;
+    let schema = schema(
+        r#"
+        type Query {
+          cursor: [Int!]! @soap(source: "api", operation: "Cursor", namespace: "urn:service",
+                                body: {First: "a", After: null, Last: "b"}, result: ["Row"],
+                                paginate: {cursor: {next: ["Meta", "Next"], element: "After"}})
+          offset(before: String = "a", skip: Int = 999 @column(name: "Skip"), after: String = "b"): [Int!]!
+            @soap(source: "api", operation: "Offset", namespace: "urn:service", result: ["Row"],
+                  paginate: {offset: {element: "Skip", size: 2}})
+          limited(before: String = "a"): [Int!]!
+            @soap(source: "api", operation: "Limited", namespace: "urn:service", result: ["Row"],
+                  paginate: {offset: {element: "Skip", size: 2}, max_pages: 1})
+        }
+    "#,
+        SoapSource::new("api", &url).unwrap(),
+        "admin",
+    );
+    let result = query(&schema, "{ cursor offset limited }", Session::new("admin")).await;
+    assert_eq!(
+        result,
+        json!({"data": {"cursor": [1, 2], "offset": [3, 4, 5], "limited": [6, 7]}})
+    );
+    assert_eq!(calls.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn soap_response_fields_expose_http_headers_and_the_raw_result_element() {
+    let (url, _) = upstream(|_, _| {
+        let mut response = soap_reply(SOAP11, "Page",
+            r#"<Noise>outside</Noise><Result unit="cm"><Length>15</Length><Tag>x</Tag><Tag>y</Tag></Result>"#);
+        response.headers_mut().insert("x-total", "2".parse().unwrap());
+        response.headers_mut().insert("x-broken", "text".parse().unwrap());
+        response
+    }).await;
+    let schema = schema(
+        r#"
+        scalar JSON
+        type Query {
+          page: Page! @soap(source: "api", operation: "Page", namespace: "urn:service", result: ["Result"])
+        }
+        type Page {
+          length: Int! @column(name: "Length")
+          raw: JSON! @body
+          total: Int @response_header(name: "X-Total")
+          missing: String @response_header(name: "x-missing")
+          broken: Boolean @response_header(name: "x-broken")
+        }
+    "#,
+        SoapSource::new("api", &url).unwrap(),
+        "admin",
+    );
+    let result = query(
+        &schema,
+        "{ page { length raw total missing broken } }",
+        Session::new("admin"),
+    )
+    .await;
+    assert_eq!(
+        result["data"],
+        json!({"page": {
+            "length": 15, "raw": {"@unit": "cm", "Length": "15", "Tag": ["x", "y"]},
+            "total": 2, "missing": null, "broken": null
+        }})
+    );
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(result["errors"][0]["path"], json!(["page", "broken"]));
+    assert_eq!(
+        result["errors"][0]["extensions"]["code"],
+        "soap-source-error"
+    );
+}
+
+#[tokio::test]
+async fn soap_subscriptions_share_by_request_and_apply_each_subscribers_permissions() {
+    let changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (url, calls) = upstream({
+        let changed = changed.clone();
+        move |call, _| {
+            if call.body.contains("<m:Group>5</m:Group>") {
+                return soap_reply(SOAP11, "Poll", "<Row><ID>5</ID><Owner>7</Owner></Row>");
+            }
+            if call.headers.get("x-view").is_some() {
+                return soap_reply(SOAP11, "Poll", "<Row><ID>8</ID><Owner>7</Owner></Row>");
+            }
+            let id = if changed.load(std::sync::atomic::Ordering::Relaxed) {
+                3
+            } else {
+                2
+            };
+            soap_reply(
+                SOAP11,
+                "Poll",
+                &format!(
+                    "<Row><ID>1</ID><Owner>7</Owner></Row><Row><ID>{id}</ID><Owner>9</Owner></Row>"
+                ),
+            )
+        }
+    })
+    .await;
+    let (resume, paused) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || paused.recv().unwrap());
+    tokio::time::pause();
+    let source = SoapSource::new("api", &url)
+        .unwrap()
+        .forward_header("x-view")
+        .unwrap()
+        .poll_interval(Duration::from_secs(10));
+    let sdl = r#"
+        type Query {
+          rows(group: Int = 4, unused: Int): [Row!]!
+            @soap(source: "api", operation: "Poll", namespace: "urn:service", body: {Group: "{{group}}"},
+                  result: ["Row"], filter: true, subscribe: true, roles: ["user"])
+        }
+        type Row @permission(role: "user", filter: {owner: {_eq: "X-Hasura-User-Id"}}, columns: ["id"]) {
+          id: Int! @column(name: "ID")
+          owner: Int! @column(name: "Owner")
+        }
+    "#;
+    let first = schema(sdl, source.clone(), "user");
+    let second = schema(sdl, source, "user");
+    let mut first_stream = first.execute_stream(
+        Request::new("subscription { rows(where: {id: {_eq: 1}}) { id } }").data(user(7)),
+    );
+    let mut second_stream = second
+        .execute_stream(Request::new("subscription { rows(unused: 100) { id } }").data(user(9)));
+    assert_eq!(
+        first_stream
+            .next()
+            .await
+            .unwrap()
+            .into_result()
+            .unwrap()
+            .data
+            .into_json()
+            .unwrap(),
+        json!({"rows": [{"id": 1}]})
+    );
+    assert_eq!(
+        second_stream
+            .next()
+            .await
+            .unwrap()
+            .into_result()
+            .unwrap()
+            .data
+            .into_json()
+            .unwrap(),
+        json!({"rows": [{"id": 2}]})
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1);
+
+    let mut changed_body =
+        first.execute_stream(Request::new("subscription { rows(group: 5) { id } }").data(user(7)));
+    assert_eq!(
+        changed_body
+            .next()
+            .await
+            .unwrap()
+            .into_result()
+            .unwrap()
+            .data
+            .into_json()
+            .unwrap(),
+        json!({"rows": [{"id": 5}]})
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert("x-view", "extra".parse().unwrap());
+    let mut changed_header = first.execute_stream(
+        Request::new("subscription { rows { id } }")
+            .data(user(7))
+            .data(ClientHeaders(headers)),
+    );
+    assert_eq!(
+        changed_header
+            .next()
+            .await
+            .unwrap()
+            .into_result()
+            .unwrap()
+            .data
+            .into_json()
+            .unwrap(),
+        json!({"rows": [{"id": 8}]})
+    );
+    assert_eq!(calls.lock().unwrap().len(), 3);
+    changed.store(true, std::sync::atomic::Ordering::Relaxed);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let mut first_event = first_stream.next();
+    let mut second_event = second_stream.next();
+    let next = tokio::select! {
+        biased;
+        response = &mut first_event => panic!("permitted rows did not change: {response:?}"),
+        response = &mut second_event => response,
+    };
+    assert_eq!(
+        next.unwrap()
+            .into_result()
+            .unwrap()
+            .data
+            .into_json()
+            .unwrap(),
+        json!({"rows": [{"id": 3}]})
+    );
+    assert_eq!(calls.lock().unwrap().len(), 4);
+    resume.send(()).unwrap();
+}
+
+#[test]
+fn soap_phase_four_rejects_incompatible_directives_in_sdl() {
+    let operation = r#"source: "api", operation: "Read", namespace: "urn:service""#;
+    for (field, options, types) in [
+        ("items: [Int]", "filter: true", ""),
+        (
+            "items(where: Int): [Item]",
+            "filter: true",
+            "type Item { id: Int }",
+        ),
+        ("items: Int", "filter: 7", ""),
+        ("items: [Int]", "paginate: {link: true}", ""),
+        (
+            "items: [Int]",
+            "paginate: {offset: {query: \"skip\", size: 2}}",
+            "",
+        ),
+        (
+            "items: [Int]",
+            "paginate: {offset: {element: \"bad:name\", size: 2}}",
+            "",
+        ),
+        (
+            "items: [Int]",
+            "paginate: {cursor: {element: \"after\", next: [\"bad/name\"]}}",
+            "",
+        ),
+        (
+            "items: [Int]",
+            "paginate: {offset: {element: \"skip\", size: 2}, max_pages: 1001}",
+            "",
+        ),
+        (
+            "items: Int",
+            "paginate: {offset: {element: \"skip\", size: 2}}",
+            "",
+        ),
+        (
+            "items(skip: [Int]): [Int]",
+            "paginate: {offset: {element: \"skip\", size: 2}}",
+            "",
+        ),
+        (
+            "items: [Item]",
+            "batch: {element: \"key\", key: \"id\", max_size: 2}",
+            "type Item { id: Int }",
+        ),
+        (
+            "items: [Item]",
+            "subscribe: \"true\"",
+            "type Item { id: Int }",
+        ),
+        (
+            "items: [Item]",
+            "subscribe: true",
+            "scalar JSON type Item { raw: JSON @body }",
+        ),
+        (
+            "items: Item",
+            "subscribe: true",
+            "type Item { raw: String @body }",
+        ),
+        (
+            "items: Item",
+            "subscribe: true",
+            "type Item { bad: ID @response_header(name: \"x-test\") }",
+        ),
+        (
+            "items: Item",
+            "response_empty: true",
+            "scalar JSON type Item { nested: Nested } type Nested { raw: JSON @body }",
+        ),
+    ] {
+        let sdl = format!("type Query {{ {field} @soap({operation}, {options}) }} {types}");
+        assert!(rusuna::Schema::from_sdl(&sdl).is_err(), "{sdl}");
+    }
+    for options in [
+        "subscribe: true",
+        "batch: {element: \"key\", key: \"id\", max_size: 0}",
+        "batch: {element: \"key\", key: \"missing\", max_size: 2}",
+        "batch: {element: \"other\", key: \"id\", max_size: 2}",
+        "batch: {element: \"key\", key: \"id\", max_size: 2}, paginate: {offset: {element: \"offset\", size: 2}}",
+    ] {
+        let sdl = format!(
+            r#"
+            type Query {{ parent: Parent @soap({operation}) }}
+            type Parent {{ id: Int lookup: Child @soap({operation}, body: {{key: "{{{{id}}}}"}}, {options}) }}
+            type Child {{ id: Int }}
+        "#
+        );
+        assert!(rusuna::Schema::from_sdl(&sdl).is_err(), "{sdl}");
+    }
+    for options in [
+        "subscribe: true",
+        "paginate: {offset: {element: \"skip\", size: 2}}",
+    ] {
+        let sdl = format!(
+            "type Query {{ read: Int @soap({operation}) }} type Mutation {{ write: [Int] @soap({operation}, {options}) }}"
         );
         assert!(rusuna::Schema::from_sdl(&sdl).is_err(), "{sdl}");
     }

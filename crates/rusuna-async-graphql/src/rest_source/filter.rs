@@ -8,7 +8,7 @@ pub(super) struct Plan<'a> {
     pub field: &'a RestField,
     permission: Option<Predicate<'a>>,
     filter: Option<Predicate<'a>>,
-    order: Vec<(&'a RestColumn, Direction)>,
+    order: Vec<(Column<'a>, Direction)>,
     offset: usize,
     limit: usize,
     pub(super) permission_limit: usize,
@@ -20,33 +20,41 @@ impl<'a> Plan<'a> {
         ctx: &ResolverContext<'_>,
         field: &'a RestField,
         session: &rusuna::Session,
+        soap: bool,
     ) -> async_graphql::Result<Self> {
         let target = named(&field.output);
         let catalog = shared.schema.rest_catalog();
         let permission = catalog.permission(target, &session.role);
-        let predicate = permission
-            .map(|permission| {
-                Predicate::compile(catalog, target, &permission.filter, &|value| match value {
-                    Operand::Literal(value) => Ok(value),
-                    Operand::Session(name) => {
-                        let value = if name.starts_with("x-hasura-") {
-                            let mut matches = session
-                                .variables
-                                .iter()
-                                .filter(|(key, _)| key.eq_ignore_ascii_case(name));
-                            let value = matches.next().map(|(_, value)| value);
-                            if matches.next().is_some() {
-                                return Err(invalid(format!("ambiguous session variable {name}")));
+        let predicate =
+            permission
+                .map(|permission| {
+                    Predicate::compile(catalog, target, &permission.filter, soap, &|value| {
+                        match value {
+                            Operand::Literal(value) => Ok(value),
+                            Operand::Session(name) => {
+                                let value = if name.starts_with("x-hasura-") {
+                                    let mut matches = session
+                                        .variables
+                                        .iter()
+                                        .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+                                    let value = matches.next().map(|(_, value)| value);
+                                    if matches.next().is_some() {
+                                        return Err(invalid(format!(
+                                            "ambiguous session variable {name}"
+                                        )));
+                                    }
+                                    value
+                                } else {
+                                    session.variables.get(name)
+                                };
+                                value.ok_or_else(|| {
+                                    invalid(format!("missing session variable {name}"))
+                                })
                             }
-                            value
-                        } else {
-                            session.variables.get(name)
-                        };
-                        value.ok_or_else(|| invalid(format!("missing session variable {name}")))
-                    }
+                        }
+                    })
                 })
-            })
-            .transpose()?;
+                .transpose()?;
         let mut plan = Self {
             field,
             permission: predicate,
@@ -72,12 +80,16 @@ impl<'a> Plan<'a> {
             plan.filter = selection
                 .filter
                 .as_ref()
-                .map(|filter| Predicate::compile(catalog, target, filter, &|value| Ok(value)))
+                .map(|filter| Predicate::compile(catalog, target, filter, soap, &|value| Ok(value)))
                 .transpose()?;
             plan.order = selection
                 .order_by
                 .into_iter()
-                .map(|order| (&catalog.objects[target][&order.field], order.direction))
+                .map(|order| {
+                    let (field, column) =
+                        catalog.objects[target].get_key_value(&order.field).unwrap();
+                    (Column::new(field, column, soap), order.direction)
+                })
                 .collect();
             plan.offset = selection.offset.unwrap_or(0) as usize;
             plan.limit = selection.limit.map_or(usize::MAX, |limit| limit as usize);
@@ -113,7 +125,7 @@ impl<'a> Plan<'a> {
                     rows.sort_by(|a, b| {
                         self.order
                             .iter()
-                            .map(|(column, direction)| row_order(column, *direction, a, b))
+                            .map(|(column, direction)| row_order(*column, *direction, a, b))
                             .find(|order| *order != Ordering::Equal)
                             .unwrap_or(Ordering::Equal)
                     });
@@ -135,15 +147,34 @@ impl<'a> Plan<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Column<'a> {
+    key: &'a str,
+    ty: &'a Type,
+}
+
+impl<'a> Column<'a> {
+    fn new(field: &'a str, column: &'a RestColumn, soap: bool) -> Self {
+        Self {
+            key: response_key(field, &column.key, soap),
+            ty: &column.ty,
+        }
+    }
+
+    fn value(self, row: &Json) -> &Json {
+        row.get(self.key).unwrap_or(&Json::Null)
+    }
+}
+
 enum Predicate<'a> {
-    Compare(&'a RestColumn, Comparison, Scalar<'static>),
-    Like(&'a RestColumn, Pattern),
-    In(&'a RestColumn, bool, Vec<Scalar<'static>>),
-    IsNull(&'a RestColumn, bool),
+    Compare(Column<'a>, Comparison, Scalar<'static>),
+    Like(Column<'a>, Pattern),
+    In(Column<'a>, bool, Vec<Scalar<'static>>),
+    IsNull(Column<'a>, bool),
     And(Vec<Self>),
     Or(Vec<Self>),
     Not(Box<Self>),
-    Nested(&'a RestColumn, Box<Self>),
+    Nested(Column<'a>, Box<Self>),
 }
 
 impl<'a> Predicate<'a> {
@@ -151,18 +182,22 @@ impl<'a> Predicate<'a> {
         catalog: &'a RestCatalog,
         target: &str,
         filter: &'v Filter<V>,
+        soap: bool,
         bind: &impl Fn(&'v V) -> async_graphql::Result<&'v rusuna::Value>,
     ) -> async_graphql::Result<Self> {
-        let columns = &catalog.objects[target];
-        let scalar = |column: &RestColumn, value| {
-            let ty = named(&column.ty);
+        let column = |field: &str| {
+            let (name, column) = catalog.objects[target].get_key_value(field).unwrap();
+            Column::new(name, column, soap)
+        };
+        let scalar = |column: Column<'_>, value| {
+            let ty = named(column.ty);
             let value = bind(value)?;
             operand(catalog, ty, value)
                 .ok_or_else(|| invalid(format!("invalid comparison operand for {ty}")))
         };
         Ok(match filter {
             Filter::Compare { field, op, value } => {
-                let column = &columns[field];
+                let column = column(field);
                 let value = scalar(column, value)?;
                 match (op, value) {
                     (
@@ -180,7 +215,7 @@ impl<'a> Predicate<'a> {
                 negated,
                 values,
             } => {
-                let column = &columns[field];
+                let column = column(field);
                 Self::In(
                     column,
                     *negated,
@@ -190,11 +225,11 @@ impl<'a> Predicate<'a> {
                         .collect::<Result<_, _>>()?,
                 )
             }
-            Filter::IsNull { field, value } => Self::IsNull(&columns[field], *value),
+            Filter::IsNull { field, value } => Self::IsNull(column(field), *value),
             Filter::And(filters) | Filter::Or(filters) => {
                 let children = filters
                     .iter()
-                    .map(|filter| Self::compile(catalog, target, filter, bind))
+                    .map(|filter| Self::compile(catalog, target, filter, soap, bind))
                     .collect::<Result<_, _>>()?;
                 if matches!(filter, Filter::And(_)) {
                     Self::And(children)
@@ -202,22 +237,28 @@ impl<'a> Predicate<'a> {
                     Self::Or(children)
                 }
             }
-            Filter::Not(filter) => {
-                Self::Not(Box::new(Self::compile(catalog, target, filter, bind)?))
-            }
+            Filter::Not(filter) => Self::Not(Box::new(Self::compile(
+                catalog, target, filter, soap, bind,
+            )?)),
             Filter::Relation { field, filter } => {
-                let column = &columns[field];
+                let column = column(field);
                 Self::Nested(
                     column,
-                    Box::new(Self::compile(catalog, named(&column.ty), filter, bind)?),
+                    Box::new(Self::compile(
+                        catalog,
+                        named(column.ty),
+                        filter,
+                        soap,
+                        bind,
+                    )?),
                 )
             }
         })
     }
 
     fn matches(&self, row: &Json) -> Option<bool> {
-        let value = |column: &RestColumn| row.get(&column.key).unwrap_or(&Json::Null);
-        let scalar = |column: &RestColumn| response_scalar(named(&column.ty), value(column));
+        let value = |column: &Column<'_>| column.value(row);
+        let scalar = |column: &Column<'_>| response_scalar(named(column.ty), value(column));
         match self {
             Self::Compare(column, op, right) => {
                 let order = scalar(column)?.compare(right);
@@ -326,13 +367,13 @@ fn operand(catalog: &RestCatalog, ty: &str, value: &rusuna::Value) -> Option<Sca
     }
 }
 
-fn row_order(column: &RestColumn, direction: Direction, a: &Json, b: &Json) -> Ordering {
-    let ty = named(&column.ty);
+fn row_order(column: Column<'_>, direction: Direction, a: &Json, b: &Json) -> Ordering {
+    let ty = named(column.ty);
     let a = a
-        .get(&column.key)
+        .get(column.key)
         .and_then(|value| response_scalar(ty, value));
     let b = b
-        .get(&column.key)
+        .get(column.key)
         .and_then(|value| response_scalar(ty, value));
     let nulls_first = matches!(
         direction,
@@ -436,6 +477,7 @@ impl Pattern {
 pub(super) struct AggregateRows {
     pub(super) value: Json,
     pub(super) permission_limit: usize,
+    pub(super) soap: bool,
 }
 
 pub(super) fn aggregate_field(
@@ -481,10 +523,9 @@ pub(super) fn aggregate_field(
                     } else {
                         &rows.value
                     };
-                    shared
-                        .rest
-                        .complete(&shared, &ctx, &ty, value.into(), None)
-                        .await
+                    let mut value = RestValue::from(value);
+                    value.soap = rows.soap;
+                    shared.rest.complete(&shared, &ctx, &ty, value, None).await
                 }
                 ("", "count") => {
                     let count = i32::try_from(values.len())
@@ -495,8 +536,13 @@ pub(super) fn aggregate_field(
                 (operation, _) => {
                     let catalog = shared.schema.rest_catalog();
                     let column = &catalog.objects[&target][&name];
-                    metric(&shared.rest, values, column, operation)
-                        .map(|value| value.map(FieldValue::value))
+                    metric(
+                        &shared.rest,
+                        values,
+                        Column::new(&name, column, rows.soap),
+                        operation,
+                    )
+                    .map(|value| value.map(FieldValue::value))
                 }
             }
         })
@@ -506,13 +552,13 @@ pub(super) fn aggregate_field(
 fn metric(
     rest: &RestRuntime,
     rows: &[Json],
-    column: &RestColumn,
+    column: Column<'_>,
     operation: &str,
 ) -> async_graphql::Result<Option<Value>> {
-    let ty = named(&column.ty);
+    let ty = named(column.ty);
     let values = rows
         .iter()
-        .filter_map(|row| row.get(&column.key).filter(|value| !value.is_null()));
+        .filter_map(|row| row.get(column.key).filter(|value| !value.is_null()));
     if matches!(operation, "min" | "max") {
         let best = values.reduce(|best, value| {
             let order = response_scalar(ty, value)

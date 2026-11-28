@@ -268,6 +268,22 @@ pub(crate) struct Envelope {
     body: Element,
 }
 
+pub(crate) struct Projected {
+    pub value: Json,
+    pub body: Option<Json>,
+    pub cursor: Option<String>,
+}
+
+impl From<Json> for Projected {
+    fn from(value: Json) -> Self {
+        Self {
+            value,
+            body: None,
+            cursor: None,
+        }
+    }
+}
+
 impl Envelope {
     pub(crate) fn parse(bytes: &[u8], headers: &HeaderMap) -> Option<Self> {
         let root = parse(&decode(bytes, headers)?)?;
@@ -353,18 +369,25 @@ impl Envelope {
 
     pub(super) fn project(
         &self,
-        field: &rusuna::SoapField,
-        output: &Type,
-        mapping: Option<&rusuna::XmlMapping>,
-        catalog: &rusuna::RestCatalog,
+        options: super::Projection<'_>,
         ignore: bool,
         expose: bool,
-    ) -> async_graphql::Result<Json> {
+    ) -> async_graphql::Result<Projected> {
+        let super::Projection {
+            field,
+            output,
+            mapping,
+            catalog,
+            body,
+            cursor,
+        } = options;
         if let Some(fault) = self.fault() {
-            return self.fault_response(fault, field, expose);
+            return self
+                .fault_response(fault, field, expose)
+                .map(Projected::from);
         }
         if field.response_empty {
-            return Ok(Json::Null);
+            return Ok(Json::Null.into());
         }
         let response_ns = field
             .response_namespace
@@ -399,19 +422,46 @@ impl Envelope {
                 .follow(&rule.path, namespace, ignore)
                 .is_some_and(|value| !value.nil && value.text == rule.equals)
         {
-            return Ok(Json::Null);
+            return Ok(Json::Null.into());
         }
         if let Some(attribute) = &field.response_attribute {
             let namespace = mapping
                 .and_then(|mapping| mapping.namespace.as_deref())
                 .unwrap_or("");
-            return Ok(matches.first().map_or(Json::Null, |element| {
-                projection.content(element, output, |element| {
-                    element.attribute(attribute, namespace)
+            return Ok(matches
+                .first()
+                .map_or(Json::Null, |element| {
+                    projection.content(element, output, |element| {
+                        element.attribute(attribute, namespace)
+                    })
                 })
-            }));
+                .into());
         }
-        Ok(projection.elements(&matches, output, namespace, item, item_namespace))
+        let cursor = cursor
+            .and_then(|path| response.follow(path, children_ns, ignore))
+            .filter(|element| !element.nil && !element.text.is_empty())
+            .map(|element| element.text.clone());
+        let value = projection.elements(&matches, output, namespace, item, item_namespace);
+        let body = if body && !value.is_null() {
+            if matches!(output.base, BaseType::List(_)) {
+                Some(Json::Array(match item {
+                    Some(item) => projection
+                        .wrapped_items(&matches, item, item_namespace)
+                        .map(Element::json)
+                        .collect(),
+                    None => matches.iter().map(|element| element.json()).collect(),
+                }))
+            } else {
+                matches.first().map(|element| element.json())
+            }
+        } else {
+            None
+        };
+        Ok(Projected {
+            value,
+            body,
+            cursor,
+        })
     }
 }
 
@@ -442,6 +492,21 @@ impl<'a> Projection<'a> {
         (namespace, item, item_namespace)
     }
 
+    fn wrapped_items<'b>(
+        &self,
+        elems: &[&'b Element],
+        item: &'b str,
+        namespace: &'b str,
+    ) -> impl Iterator<Item = &'b Element> {
+        let ignore = self.ignore;
+        elems
+            .first()
+            .copied()
+            .into_iter()
+            .flat_map(|wrapper| &wrapper.children)
+            .filter(move |child| child.matches(item, namespace, ignore))
+    }
+
     fn elements(
         &self,
         elems: &[&Element],
@@ -456,11 +521,7 @@ impl<'a> Projection<'a> {
                     return Json::Null;
                 }
                 Json::Array(
-                    elems
-                        .first()
-                        .into_iter()
-                        .flat_map(|wrapper| &wrapper.children)
-                        .filter(|child| child.matches(item, item_namespace, self.ignore))
+                    self.wrapped_items(elems, item, item_namespace)
                         .map(|element| self.element(element, inner, item_namespace))
                         .collect(),
                 )

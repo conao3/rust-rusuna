@@ -20,9 +20,11 @@ use std::time::{Duration, SystemTime};
 use std::{borrow::Cow, collections::HashMap};
 use tokio::sync::{OnceCell, Semaphore};
 
+mod batch;
 mod filter;
 mod paginate;
 mod relation;
+mod soap;
 mod subscription;
 #[cfg(feature = "postgres")]
 mod table;
@@ -326,7 +328,7 @@ impl RestSource {
                 None
             };
             if envelope.as_ref().is_some_and(Envelope::is_fault) {
-                return Upstream::Soap(envelope.unwrap());
+                return Upstream::Soap(envelope.unwrap(), Arc::new(response.unwrap().headers));
             }
             let retryable = match &response {
                 Ok(response) => matches!(response.status.as_u16(), 429 | 502 | 503 | 504),
@@ -363,9 +365,9 @@ impl RestSource {
                     },
                 },
                 Ok(response) if soap && response.body.is_empty() => Upstream::Empty,
-                Ok(_) if soap => {
-                    envelope.map_or(Upstream::Failed("unexpected-response"), Upstream::Soap)
-                }
+                Ok(response) if soap => envelope
+                    .map(|envelope| Upstream::Soap(envelope, Arc::new(response.headers)))
+                    .unwrap_or(Upstream::Failed("unexpected-response")),
                 Ok(response)
                     if response.status == StatusCode::NO_CONTENT || response.body.is_empty() =>
                 {
@@ -599,7 +601,7 @@ impl Call {
 }
 
 enum Upstream {
-    Soap(Envelope),
+    Soap(Envelope, Arc<HeaderMap>),
     Json {
         value: Json,
         headers: Arc<HeaderMap>,
@@ -614,7 +616,15 @@ enum Upstream {
 }
 
 fn unexpected() -> async_graphql::Error {
-    failure("unexpected-response")
+    unexpected_response(false)
+}
+
+fn unexpected_response(soap: bool) -> async_graphql::Error {
+    if soap {
+        soap_source::failure("unexpected-response")
+    } else {
+        failure("unexpected-response")
+    }
 }
 
 fn failure(reason: &'static str) -> async_graphql::Error {
@@ -657,17 +667,26 @@ async fn cached_get(
 ) -> Arc<Upstream> {
     let key = Call::new(source, uri.clone(), headers, table);
     let calls = state.calls.lock().unwrap().clone();
-    get(&calls, key, source, &uri, headers).await
+    get(&calls, key, source, headers).await
 }
 
 async fn get(
     calls: &Mutex<Calls>,
     key: Call,
     source: &RestSource,
-    uri: &Uri,
     headers: &HeaderMap,
 ) -> Arc<Upstream> {
-    cached_call(calls, key, source.request(Method::GET, uri, headers, None)).await
+    let request = match &key.soap {
+        Some((_, body)) => source.request_with(
+            Method::POST,
+            &key.uri,
+            headers,
+            Some(body.clone()),
+            RequestKind::SoapQuery,
+        ),
+        None => source.request_with(Method::GET, &key.uri, headers, None, RequestKind::Rest),
+    };
+    cached_call(calls, key.clone(), request).await
 }
 
 async fn cached_call(
@@ -728,7 +747,6 @@ impl<'a> RestValue<'a> {
         }
     }
 
-    #[cfg(feature = "postgres")]
     fn into_owned(self) -> RestValue<'static> {
         RestValue {
             value: Cow::Owned(self.value.into_owned()),
@@ -737,7 +755,6 @@ impl<'a> RestValue<'a> {
         }
     }
 
-    #[cfg(feature = "postgres")]
     fn borrowed(&self) -> RestValue<'_> {
         RestValue {
             value: Cow::Borrowed(&self.value),
@@ -759,7 +776,13 @@ impl From<Json> for RestValue<'static> {
     }
 }
 
-fn header_value(headers: &HeaderMap, name: &str, ty: &str) -> async_graphql::Result<Json> {
+fn header_value(
+    headers: &HeaderMap,
+    name: &str,
+    ty: &str,
+    soap: bool,
+) -> async_graphql::Result<Json> {
+    let unexpected = || unexpected_response(soap);
     let Some(value) = headers.get(name) else {
         return Ok(Json::Null);
     };
@@ -797,7 +820,7 @@ fn response_json<'a>(
         )),
         Upstream::Failed(reason) => Err(failure(reason)),
         Upstream::InvalidHeader => Err(invalid("invalid REST request header")),
-        Upstream::Soap(_) => unreachable!(),
+        Upstream::Soap(..) => unreachable!(),
         Upstream::Json {
             value: body,
             headers,
@@ -815,21 +838,20 @@ fn response_json<'a>(
     }
 }
 
-fn empty_value(ty: &Type) -> async_graphql::Result<Option<FieldValue<'static>>> {
+fn empty_value(ty: &Type, soap: bool) -> async_graphql::Result<Option<FieldValue<'static>>> {
     if ty.nullable {
         Ok(None)
     } else if matches!(&ty.base, BaseType::Named(name) if name == "Boolean") {
         Ok(Some(FieldValue::value(true)))
     } else {
-        Err(unexpected())
+        Err(unexpected_response(soap))
     }
 }
 
 #[derive(Default)]
 struct RestRequest {
     calls: SyncMutex<Arc<Mutex<Calls>>>,
-    #[cfg(feature = "postgres")]
-    table: SyncMutex<table::Outcomes>,
+    prepared: SyncMutex<HashMap<String, batch::Outcome>>,
     null_paths: SyncMutex<BTreeSet<String>>,
     provided_variables: BTreeSet<Name>,
     subscribed: Arc<AtomicBool>,
@@ -966,10 +988,16 @@ struct RestRow {
 
 impl RestRow {
     fn column(&self, field: &str, key: &str) -> &Json {
-        self.value
-            .get(if self.soap { field } else { key })
-            .unwrap_or(&Json::Null)
+        column_value(&self.value, field, key, self.soap).unwrap_or(&Json::Null)
     }
+}
+
+fn response_key<'a>(field: &'a str, key: &'a str, soap: bool) -> &'a str {
+    if soap { field } else { key }
+}
+
+fn column_value<'a>(row: &'a Json, field: &str, key: &str, soap: bool) -> Option<&'a Json> {
+    row.get(response_key(field, key, soap))
 }
 
 impl RestRuntime {
@@ -1053,10 +1081,11 @@ impl RestRuntime {
         if call.is_none() && key.is_none() && related_shape.is_none() && response.is_none() {
             return filter::aggregate_field(shared, owner, definition);
         }
-        #[cfg(feature = "postgres")]
-        let table = call.is_some_and(|call| call.table_columns.is_some());
+        let prepared =
+            call.is_some_and(|call| call.table_columns.is_some() || call.batch.is_some());
+        let soap = catalog.soap_field(&field_key).is_some();
         let mutation = call.is_some_and(|call| {
-            if catalog.soap_field(&field_key).is_some() {
+            if soap {
                 owner == shared.mutation
             } else {
                 call.method != RestMethod::Get
@@ -1113,7 +1142,10 @@ impl RestRuntime {
                 let result = match response {
                     Some(response) => {
                         let row = ctx.parent_value.try_downcast_ref::<RestRow>()?;
-                        let metadata = row.metadata.as_deref().ok_or_else(unexpected)?;
+                        let metadata = row
+                            .metadata
+                            .as_deref()
+                            .ok_or_else(|| unexpected_response(row.soap))?;
                         match response {
                             RestResponseField::Body => {
                                 shared
@@ -1127,31 +1159,32 @@ impl RestRuntime {
                                     )
                                     .await
                             }
-                            RestResponseField::Header(name) => {
-                                header_value(&metadata.headers, &name, named(&spec.ty.node)).map(
-                                    |value| {
-                                        shared.rest.output(
-                                            &shared,
-                                            &ctx,
-                                            state,
-                                            &spec.ty.node,
-                                            value.into(),
-                                            row.relations.clone(),
-                                        )
-                                    },
+                            RestResponseField::Header(name) => header_value(
+                                &metadata.headers,
+                                &name,
+                                named(&spec.ty.node),
+                                row.soap,
+                            )
+                            .map(|value| {
+                                shared.rest.output(
+                                    &shared,
+                                    &ctx,
+                                    state,
+                                    &spec.ty.node,
+                                    value.into(),
+                                    row.relations.clone(),
                                 )
-                            }
+                            }),
                         }
                     }
-                    #[cfg(feature = "postgres")]
-                    None if table => {
+                    None if prepared => {
                         let outcome = state
-                            .table
+                            .prepared
                             .lock()
                             .unwrap()
                             .get(&path_key(ctx.path_node.as_ref()))
                             .cloned()
-                            .unwrap_or_else(|| Err(unexpected()));
+                            .unwrap_or_else(|| Err(unexpected_response(soap)));
                         match outcome {
                             Ok(Some(value)) => {
                                 async {
@@ -1162,6 +1195,7 @@ impl RestRuntime {
                                         &ctx,
                                         call,
                                         session(&shared.role, &ctx)?,
+                                        soap,
                                     )?;
                                     shared
                                         .rest
@@ -1170,7 +1204,7 @@ impl RestRuntime {
                                 }
                                 .await
                             }
-                            Ok(None) => empty_value(&spec.ty.node),
+                            Ok(None) => empty_value(&spec.ty.node, soap),
                             Err(error) => Err(error),
                         }
                     }
@@ -1223,8 +1257,8 @@ impl RestRuntime {
         let field_key = (owner.into(), definition.name.node.to_string());
         let field = &catalog.fields[&field_key];
         let session = session(&shared.role, ctx)?;
-        let plan = filter::Plan::new(shared, ctx, field, session)?;
-        let soap = catalog.soap_field(&field_key);
+        let soap = self.soap_execution(catalog, &field_key);
+        let plan = filter::Plan::new(shared, ctx, field, session, soap.is_some())?;
         let find_argument = |name: &str| {
             definition
                 .arguments
@@ -1250,11 +1284,11 @@ impl RestRuntime {
                     return Ok(Json::Null);
                 }
                 let unexpected = || {
-                    if soap.is_some() {
-                        soap_source::failure("unexpected-response")
-                    } else {
-                        unexpected()
-                    }
+                    unexpected_response(
+                        ctx.parent_value
+                            .downcast_ref::<RestRow>()
+                            .is_some_and(|row| row.soap),
+                    )
                 };
                 return self
                     .scalar(named(&column.ty), value)
@@ -1267,81 +1301,40 @@ impl RestRuntime {
                 .argument_value(ctx, state, &argument.node, false)?
                 .unwrap_or(Json::Null))
         };
-        if let Some(soap) = soap {
-            let source = &self.soap_sources[&field.source];
-            let transport = &source.transport;
-            let mut headers = transport.headers(session, ctx.data_opt::<ClientHeaders>())?;
-            let body = source.request_body(
-                &mut headers,
-                soap,
-                catalog,
-                |name| self.argument_value(ctx, state, &find_argument(name).unwrap().node, true),
-                |template| {
-                    Ok(render(template, value, session, Render::Xml)?
-                        .into_iter()
-                        .next())
-                },
-            )?;
-            let uri = &transport.url;
-            let uncached;
-            let cached;
-            let response = if owner == shared.mutation {
-                uncached = transport
+        if let Some(soap) = &soap {
+            let argument = |name: &str| {
+                self.argument_value(ctx, state, &find_argument(name).unwrap().node, true)
+            };
+            let render = |template: &Template| {
+                Ok(render(template, value, session, Render::Xml)?
+                    .into_iter()
+                    .next())
+            };
+            let headers = soap.headers(session, ctx.data_opt::<ClientHeaders>())?;
+            let value = if owner == shared.mutation {
+                let (call, headers) = soap.request(headers, argument, render, None)?;
+                let body = call.soap.unwrap().1;
+                let response = soap
+                    .transport()
                     .request_with(
                         Method::POST,
-                        uri,
+                        &call.uri,
                         &headers,
                         Some(body),
                         RequestKind::SoapMutation,
                     )
                     .await;
-                &uncached
+                soap.response(&response, &field.output, None)?.value
             } else {
-                let mut key = Call::new(transport, uri.clone(), &headers, None);
-                key.soap = Some((field.source.clone(), body.clone()));
-                let calls = state.calls.lock().unwrap().clone();
-                cached = cached_call(
-                    &calls,
-                    key,
-                    transport.request_with(
-                        Method::POST,
-                        uri,
-                        &headers,
-                        Some(body),
-                        RequestKind::SoapQuery,
-                    ),
-                )
-                .await;
-                cached.as_ref()
+                soap.fetch(state, &headers, argument, render).await?
             };
-            let json = match response {
-                Upstream::Soap(envelope) => source.response(
-                    envelope,
-                    soap,
-                    &field.output,
-                    catalog.xml_field(&field_key),
-                    catalog,
-                )?,
-                Upstream::Failed(reason) => return Err(soap_source::failure(reason)),
-                Upstream::Http { status, body } => {
-                    return Err(status_error(
-                        *status,
-                        transport.exposes_error_body().then_some(body.as_str()),
-                        true,
-                    ));
+            return match value {
+                Some(value) => {
+                    self.complete_call(shared, ctx, plan, value, transaction_state)
+                        .await
                 }
-                Upstream::InvalidHeader => {
-                    return Err(soap_source::invalid("invalid SOAP request header"));
-                }
-                Upstream::Empty if soap.response_empty => Json::Null,
-                Upstream::Empty => return Err(soap_source::failure("unexpected-response")),
-                Upstream::Json { .. } => unreachable!(),
+                None => empty_value(&definition.ty.node, true),
             };
-            let mut value = RestValue::from(json);
-            value.soap = true;
-            return self
-                .complete_call(shared, ctx, plan, value, transaction_state)
-                .await;
         }
         let source = &self.sources[&field.source];
         let uri = source.uri(field, value, session, &[])?;
@@ -1396,7 +1389,7 @@ impl RestRuntime {
                 self.complete_call(shared, ctx, plan, value, transaction_state)
                     .await
             }
-            None => empty_value(ty),
+            None => empty_value(ty, false),
         }
     }
 
@@ -1414,7 +1407,7 @@ impl RestRuntime {
                 .complete(shared, ctx, ty, value, transaction_state)
                 .await;
         }
-        self.validate_response(shared.schema.rest_catalog(), ty, &value.value)?;
+        self.validate_response(shared.schema.rest_catalog(), ty, &value.value, value.soap)?;
         let filtered = plan.apply(value.value.into_owned(), ty);
         if filtered.is_null() {
             return Ok(None);
@@ -1424,6 +1417,7 @@ impl RestRuntime {
                 filter::AggregateRows {
                     value: filtered,
                     permission_limit: plan.permission_limit,
+                    soap: value.soap,
                 },
             ))));
         }
@@ -1437,7 +1431,9 @@ impl RestRuntime {
         catalog: &rusuna::RestCatalog,
         ty: &Type,
         value: &Json,
+        soap: bool,
     ) -> async_graphql::Result<()> {
+        let unexpected = || unexpected_response(soap);
         if value.is_null() {
             return if ty.nullable {
                 Ok(())
@@ -1448,17 +1444,18 @@ impl RestRuntime {
         match &ty.base {
             BaseType::List(item) => {
                 for value in value.as_array().ok_or_else(unexpected)? {
-                    self.validate_response(catalog, item, value)?;
+                    self.validate_response(catalog, item, value, soap)?;
                 }
             }
             BaseType::Named(name) => {
                 if let Some(columns) = catalog.objects.get(name.as_str()) {
-                    let row = value.as_object().ok_or_else(unexpected)?;
-                    for column in columns.values() {
+                    value.as_object().ok_or_else(unexpected)?;
+                    for (name, column) in columns {
                         self.validate_response(
                             catalog,
                             &column.ty,
-                            row.get(&column.key).unwrap_or(&Json::Null),
+                            column_value(value, name, &column.key, soap).unwrap_or(&Json::Null),
+                            soap,
                         )?;
                     }
                 } else if name == "DateTime" {
@@ -1489,7 +1486,7 @@ impl RestRuntime {
             shared,
             ctx,
             ty,
-            &value.value,
+            &value,
             #[cfg(feature = "postgres")]
             transaction_state,
         )
@@ -1662,11 +1659,7 @@ struct Output<'a, 'ctx> {
 
 impl Output<'_, '_> {
     fn unexpected(&self) -> async_graphql::Error {
-        if self.soap {
-            soap_source::failure("unexpected-response")
-        } else {
-            unexpected()
-        }
+        unexpected_response(self.soap)
     }
 
     fn convert(&mut self, ty: &Type, value: &Json) -> Result<Option<FieldValue<'static>>, ()> {

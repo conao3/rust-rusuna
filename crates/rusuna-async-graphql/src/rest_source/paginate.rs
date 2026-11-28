@@ -30,41 +30,93 @@ pub(super) async fn fetch(
     headers: &HeaderMap,
     table: Option<TableCall>,
 ) -> async_graphql::Result<Option<RestValue<'static>>> {
+    let mode = &field.paginate.as_ref().unwrap().mode;
+    pages(
+        field,
+        first_uri(field, &original)?,
+        |uri, position| match mode {
+            RestPaginationMode::Link => scoped_link(&source.url, uri, position),
+            RestPaginationMode::Cursor { query, .. } | RestPaginationMode::Offset { query, .. } => {
+                with_query(&original, query, position)
+            }
+        },
+        |uri, first| {
+            let table = table.clone();
+            async move {
+                let response = cached_get(state, source, uri, headers, table).await;
+                let reply = response_json(source, field, &response, first)?;
+                let cursor = reply.as_ref().and_then(|reply| match mode {
+                    RestPaginationMode::Link => next_link(reply.headers).map(str::to_owned),
+                    RestPaginationMode::Cursor { next, .. } => next
+                        .iter()
+                        .try_fold(reply.body, |value, key| value.get(key))
+                        .filter(|value| !value.is_null() && value.as_str() != Some(""))
+                        .map(|value| as_text(value.clone())),
+                    RestPaginationMode::Offset { .. } => None,
+                });
+                Ok(Page {
+                    value: reply.map(|reply| reply.output(false).into_owned()),
+                    cursor,
+                })
+            }
+        },
+        false,
+    )
+    .await
+}
+
+pub(super) struct Page {
+    pub value: Option<RestValue<'static>>,
+    pub cursor: Option<String>,
+}
+
+pub(super) async fn pages<K, F>(
+    field: &RestField,
+    mut request: K,
+    next: impl Fn(&K, &str) -> async_graphql::Result<K>,
+    load: impl Fn(K, bool) -> F,
+    soap: bool,
+) -> async_graphql::Result<Option<RestValue<'static>>>
+where
+    K: Clone + Eq + std::hash::Hash,
+    F: Future<Output = async_graphql::Result<Page>>,
+{
     let RestPagination { mode, max_pages } = field.paginate.as_ref().unwrap();
-    let mut uri = first_uri(field, &original)?;
+    let unexpected = || unexpected_response(soap);
+    let mut visited = std::collections::HashSet::new();
     let mut items = Vec::new();
     for page in 1..=*max_pages {
-        let response = cached_get(state, source, uri.clone(), headers, table.clone()).await;
-        let reply = match response_json(source, field, &response, page == 1)? {
-            Some(reply) => reply,
-            None if page == 1 => return Ok(None),
-            None => return Err(unexpected()),
+        if !visited.insert(request.clone()) {
+            break;
+        }
+        let Page { value, cursor } = load(request.clone(), page == 1).await?;
+        let value = match value {
+            Some(value) if !soap || !value.value.is_null() => value,
+            _ if page == 1 => return Ok(None),
+            _ => return Err(unexpected()),
         };
-        let rows = reply.value.as_array().ok_or_else(unexpected)?;
-        items.extend(rows.iter().cloned());
+        let mut rows = match value.value.into_owned() {
+            Json::Array(rows) => rows,
+            _ => return Err(unexpected()),
+        };
+        let size = rows.len();
+        items.append(&mut rows);
         if page == *max_pages {
             break;
         }
-        let next = match mode {
-            RestPaginationMode::Link => next_link(reply.headers)
-                .map(|target| scoped_link(&source.url, &uri, target))
-                .transpose()?,
-            RestPaginationMode::Cursor { next, query } => next
-                .iter()
-                .try_fold(reply.body, |value, key| value.get(key))
-                .filter(|value| !value.is_null() && value.as_str() != Some(""))
-                .map(|value| with_query(&original, query, &as_text(value.clone())))
-                .transpose()?,
-            RestPaginationMode::Offset { query, size } if rows.len() >= *size => {
-                let offset = page.checked_mul(*size).ok_or_else(unexpected)?;
-                Some(with_query(&original, query, &offset.to_string())?)
+        let position = match mode {
+            RestPaginationMode::Link | RestPaginationMode::Cursor { .. } => cursor,
+            RestPaginationMode::Offset { size: step, .. } if size >= *step => {
+                Some(page.checked_mul(*step).ok_or_else(unexpected)?.to_string())
             }
             RestPaginationMode::Offset { .. } => None,
         };
-        let Some(next) = next else { break };
-        uri = next;
+        let Some(position) = position else { break };
+        request = next(&request, &position)?;
     }
-    Ok(Some(RestValue::from(Json::Array(items))))
+    let mut value = RestValue::from(Json::Array(items));
+    value.soap = soap;
+    Ok(Some(value))
 }
 
 fn with_query(uri: &Uri, name: &str, value: &str) -> async_graphql::Result<Uri> {

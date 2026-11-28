@@ -518,22 +518,9 @@ theorem resolveSelection_ok_iff (schema : Schema) (root : Selection) :
 
 ## Boundary
 
-REST and SOAP data sources are outside the Lean proofs. Rust handles their role visibility,
-template rendering, HTTP execution, and response validation. The SOAP adapter serializes
-SDL-typed arguments to XML and projects response XML to JSON for the shared HTTP data-source
-runtime. The local SOAP integration tests cover XML serialization and projection, mutation
-order and dispatch, role visibility, and faults. Rust evaluates REST
-row permissions and row limits after response validation and controls the role's
-visible REST columns. The HTTP integration tests cover these permissions.
-For a REST-to-table
-relationship, the core resolves the client selection and applies table permissions
-before Rust appends the declared join-key equality predicates to the root scan.
-The core then emits SQL for that scan. The HTTP integration tests cover the added
-conjunction, statement batching, and mapping results back to REST rows. For a
-table-to-REST field, Rust projects the required columns using the same mechanism
-as hand-written fields. The core checks those projections against column
-permissions. Rust groups HTTP calls and maps the results back to parent rows
-after SQL execution.
+Rust handles role visibility, template rendering, HTTP execution, and response validation for REST and SOAP data sources. SOAP projects XML to JSON for the shared HTTP data-source runtime. In-memory row permissions, filters, limits, aggregates, remote relationships, batching, pagination, and subscription polling run in Rust. The HTTP integration tests cover these behaviors, including session isolation for SOAP and REST responses.
+
+For a relationship from a REST or SOAP response to a table, the Lean core resolves the table selection and applies table permissions. Rust adds the declared join-key equality predicates to the root scan and passes that scan to the core for SQL emission. The integration tests cover the conjunction, statement batching, and mapping results to response objects. For a table field backed by REST or SOAP, Rust projects the required columns using the mechanism for hand-written fields. The core checks those projections against column permissions. Rust groups the HTTP calls and maps the results back to the table rows.
 
 `Scan` contains the resolved permission expression syntactically; the proof does not
 interpret PostgreSQL or show that a permission expresses its author's intended policy.

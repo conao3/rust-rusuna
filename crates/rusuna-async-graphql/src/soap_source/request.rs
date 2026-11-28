@@ -1,4 +1,4 @@
-use super::{SoapVersion, invalid, xml};
+use super::{RequestOverride, SoapVersion, invalid, xml};
 use async_graphql::parser::types::{BaseType, Type};
 use rusuna::{RestCatalog, SoapField, Template, TemplatePart, XmlInput};
 use serde_json::Value as Json;
@@ -12,6 +12,7 @@ pub(super) fn body(
     catalog: &RestCatalog,
     argument: impl Fn(&str) -> async_graphql::Result<Option<Json>>,
     render: impl Fn(&Template) -> async_graphql::Result<Option<String>>,
+    mut replacement: Option<RequestOverride<'_>>,
 ) -> async_graphql::Result<String> {
     let envelope = version.namespace();
     let operation = &field.operation;
@@ -41,7 +42,11 @@ pub(super) fn body(
     if let Some(templates) = &field.body {
         writer.body.push('>');
         for (key, template) in templates {
-            if let [TemplatePart::Field(name)] = template.0.as_slice()
+            if replacement.is_some_and(|value| value.element == key) {
+                writer.replacement(replacement.take().unwrap(), children_ns)?;
+            } else if template.0.is_empty() {
+                continue;
+            } else if let [TemplatePart::Field(name)] = template.0.as_slice()
                 && let Some(input) = field.arguments.iter().find(|input| &input.name == name)
             {
                 if let Some(value) = argument(name)? {
@@ -55,11 +60,17 @@ pub(super) fn body(
     } else {
         let mut values = serde_json::Map::new();
         for input in &field.arguments {
-            if let Some(value) = argument(&input.name)? {
+            if replacement.is_some_and(|value| value.element == input.key) {
+                let value = replacement.take().unwrap().values[0];
+                values.insert(input.name.clone(), value.clone());
+            } else if let Some(value) = argument(&input.name)? {
                 values.insert(input.name.clone(), value);
             }
         }
         writer.fields(&field.arguments, &values, children_ns)?;
+    }
+    if let Some(replacement) = replacement {
+        writer.replacement(replacement, children_ns)?;
     }
     write!(writer.body, "</{tag}>").unwrap();
     if !field.request_bare {
@@ -77,6 +88,18 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
+    fn replacement(
+        &mut self,
+        replacement: RequestOverride<'_>,
+        namespace: &str,
+    ) -> async_graphql::Result<()> {
+        for value in replacement.values {
+            let tag = self.start(replacement.element, namespace)?;
+            write!(self.body, ">{}</{tag}>", scalar(value)?).unwrap();
+        }
+        Ok(())
+    }
+
     fn qualified(&mut self, key: &str, namespace: &str) -> (String, Option<String>) {
         match namespace {
             "" => (key.to_owned(), None),

@@ -6,7 +6,22 @@ use std::time::Duration;
 mod request;
 mod xml;
 
-pub(super) use xml::Envelope;
+pub(super) use xml::{Envelope, Projected};
+
+#[derive(Clone, Copy)]
+pub(super) struct RequestOverride<'a> {
+    pub element: &'a str,
+    pub values: &'a [&'a Json],
+}
+
+pub(super) struct Projection<'a> {
+    pub field: &'a rusuna::SoapField,
+    pub output: &'a Type,
+    pub mapping: Option<&'a rusuna::XmlMapping>,
+    pub catalog: &'a rusuna::RestCatalog,
+    pub body: bool,
+    pub cursor: Option<&'a [String]>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SoapVersion {
@@ -117,6 +132,7 @@ impl SoapSource {
         catalog: &rusuna::RestCatalog,
         argument: impl Fn(&str) -> async_graphql::Result<Option<Json>>,
         render: impl Fn(&rusuna::Template) -> async_graphql::Result<Option<String>>,
+        replacement: Option<RequestOverride<'_>>,
     ) -> async_graphql::Result<Bytes> {
         let action = || {
             let action = field.action.replace('\\', "\\\\").replace('"', "\\\"");
@@ -144,22 +160,16 @@ impl SoapSource {
             }
         };
         headers.insert(CONTENT_TYPE, content_type);
-        Ok(request::body(self.version, field, catalog, argument, render)?.into())
+        Ok(request::body(self.version, field, catalog, argument, render, replacement)?.into())
     }
 
     pub(super) fn response(
         &self,
         envelope: &Envelope,
-        field: &rusuna::SoapField,
-        output: &Type,
-        mapping: Option<&rusuna::XmlMapping>,
-        catalog: &rusuna::RestCatalog,
-    ) -> async_graphql::Result<Json> {
+        projection: Projection<'_>,
+    ) -> async_graphql::Result<Projected> {
         envelope.project(
-            field,
-            output,
-            mapping,
-            catalog,
+            projection,
             self.ignore_namespaces,
             self.transport.exposes_error_body(),
         )

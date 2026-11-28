@@ -1,4 +1,6 @@
-use super::rest::{RestField, RestMethod, Template, TemplatePart, column_key};
+use super::rest::{
+    self, RestField, RestMethod, RestPaginationMode, Template, TemplatePart, column_key,
+};
 use super::schema::{directives, string, strings};
 use super::*;
 use async_graphql_parser::Positioned;
@@ -22,6 +24,7 @@ pub struct SoapField {
     pub result: Vec<String>,
     pub null_when: Option<SoapNullWhen>,
     pub null_fault: Vec<String>,
+    pub batch_column: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -240,12 +243,19 @@ pub(super) fn has_soap(field: &FieldDefinition) -> bool {
     field.directives.iter().any(|d| d.node.name.node == "soap")
 }
 
+pub(super) struct Placement {
+    pub table: bool,
+    pub query: bool,
+    pub mutation: bool,
+}
+
 pub(super) fn definition(
     d: &ConstDirective,
     field: &FieldDefinition,
     names: &BTreeSet<&str>,
     arguments: Vec<XmlInput>,
     scalar: &impl Fn(&str) -> bool,
+    placement: Placement,
 ) -> Result<(RestField, SoapField), Error> {
     let invalid = |message| error(d.name.pos, message);
     let operation = string(d, "operation")?;
@@ -286,7 +296,43 @@ pub(super) fn definition(
         Some(ConstValue::Enum(form)) if form == "UNQUALIFIED" => false,
         _ => return Err(invalid("@soap elements must be QUALIFIED or UNQUALIFIED")),
     };
-    let body = match d.get_argument("body") {
+    let filter = rest::filter(d, field, placement.table)?;
+    let subscribe = rest::subscribe(d, placement.query)?;
+    let batch = rest::batch(d, "element")?;
+    let paginate = d
+        .get_argument("paginate")
+        .map(|value| {
+            if placement.mutation || !matches!(field.ty.node.base, BaseType::List(_)) {
+                return Err(invalid("@soap paginate requires a query list field"));
+            }
+            if batch.is_some() || response_empty {
+                return Err(invalid(
+                    "@soap paginate requires a response list and cannot share a field with batch",
+                ));
+            }
+            rest::pagination(value, true)
+        })
+        .transpose()?;
+    let page_element = paginate.as_ref().map(|pagination| match &pagination.mode {
+        RestPaginationMode::Cursor { query, .. } | RestPaginationMode::Offset { query, .. } => {
+            query.as_str()
+        }
+        RestPaginationMode::Link => unreachable!(),
+    });
+    if d.get_argument("body").is_none()
+        && let Some(element) = page_element
+        && let Some(arg) = arguments.iter().find(|arg| arg.key == element)
+        && (arg.mapping.attribute
+            || arg.mapping.text
+            || arg.mapping.any
+            || !matches!(arg.ty.base, BaseType::Named(_))
+            || !scalar(named(&arg.ty)))
+    {
+        return Err(invalid(
+            "@soap pagination element must be a scalar request element",
+        ));
+    }
+    let body: Option<Vec<(String, Template)>> = match d.get_argument("body") {
         Some(value) => {
             let ConstValue::Object(values) = &value.node else {
                 return Err(invalid("@soap body must be an object"));
@@ -294,9 +340,12 @@ pub(super) fn definition(
             Some(
                 values
                     .iter()
-                    .filter(|(_, value)| **value != ConstValue::Null)
+                    .filter(|(name, value)| {
+                        **value != ConstValue::Null || page_element == Some(name.as_str())
+                    })
                     .map(|(key, value)| {
                         let template = match value {
+                            ConstValue::Null => Template(Vec::new()),
                             ConstValue::String(text) if text.contains("{{") => {
                                 Template::parse(text).map_err(invalid)?
                             }
@@ -345,6 +394,56 @@ pub(super) fn definition(
         }
         None => None,
     };
+    if placement.table && !arguments.is_empty() {
+        return Err(invalid("@soap table fields cannot declare arguments"));
+    }
+    let columns: BTreeSet<_> = body
+        .iter()
+        .flatten()
+        .flat_map(|(_, template)| {
+            template.0.iter().filter_map(|part| match part {
+                TemplatePart::Field(name) if !arguments.iter().any(|arg| arg.name == *name) => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+        })
+        .collect();
+    if placement.table
+        && let Some(column) = columns.iter().find(|name| name.len() > 54)
+    {
+        return Err(error(
+            d.name.pos,
+            format!("the required column name {column} is longer than 54 bytes"),
+        ));
+    }
+    if let Some(batch) = &batch {
+        check_name(&batch.query, d.name.pos)?;
+        if placement.query
+            || placement.mutation
+            || !arguments.is_empty()
+            || !matches!(field.ty.node.base, BaseType::Named(_))
+            || response_empty
+        {
+            return Err(invalid(
+                "@soap batch requires a nested or table object field without arguments",
+            ));
+        }
+        let parent_elements = body.iter().flatten().filter(|(_, template)| {
+            template
+                .0
+                .iter()
+                .any(|part| matches!(part, TemplatePart::Field(_)))
+        });
+        if !matches!(parent_elements.collect::<Vec<_>>().as_slice(), [(name, template)]
+            if name == &batch.query && matches!(template.0.as_slice(), [TemplatePart::Field(_)]))
+        {
+            return Err(invalid(
+                "@soap batch requires one parent marker as the entire batch element",
+            ));
+        }
+    }
+    let batch_column = batch.as_ref().and_then(|_| columns.first().cloned());
     let null_when = d
         .get_argument("null_when")
         .map(|value| {
@@ -391,11 +490,11 @@ pub(super) fn definition(
             result: Vec::new(),
             not_found_null: false,
             roles: path(d, "roles")?.into_iter().collect(),
-            table_columns: None,
-            batch: None,
-            paginate: None,
-            filter: false,
-            subscribe: false,
+            table_columns: placement.table.then(|| columns.into_iter().collect()),
+            batch,
+            paginate,
+            filter,
+            subscribe,
             output: field.ty.node.clone(),
             aggregate: false,
         },
@@ -415,6 +514,7 @@ pub(super) fn definition(
             result,
             null_when,
             null_fault,
+            batch_column,
         },
     ))
 }

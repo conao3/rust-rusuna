@@ -747,7 +747,7 @@ aren't forwarded. REST response objects can also select remote data through
 `@rest` maps a GraphQL query field to a GET request and a mutation root field to a
 POST, PUT, PATCH, or DELETE request. The SDL declares the arguments, response types, and roles. Rust configures the `RestSource` base URL and headers.
 
-The `postgres` feature of `rusuna-async-graphql` and `rusuna-axum` is enabled by default. It provides table resolvers, PostgreSQL subscription polling, and relationships between tables and REST data. The optional `events` feature also enables `postgres`.
+The `postgres` feature of `rusuna-async-graphql` and `rusuna-axum` is enabled by default. It provides table resolvers, PostgreSQL subscription polling, and relationships between tables and REST or SOAP data. The optional `events` feature also enables `postgres`.
 
 Set `default-features = false` on these crates to build without sqlx. `RestSource`, `@rest` fields, REST subscriptions, and remote schemas work in this configuration. `Builder::build` returns an error for a schema with tables.
 
@@ -1004,7 +1004,7 @@ relationship or a table-to-REST field fails at subscription startup.
 
 ## SOAP data sources
 
-Use `@soap` on query fields, mutation fields, and fields of SOAP response objects. Register each endpoint with `Builder::soap(SoapSource::new(name, url)?)`. SOAP and REST can use the same source name in one schema. Both adapters work with `--no-default-features`.
+Use `@soap` on query and mutation roots, on fields of REST and SOAP response objects, and on fields of `@table` types. Register each endpoint with `Builder::soap(SoapSource::new(name, url)?)`. SOAP and REST can use the same source name in one schema. Both adapters work with `--no-default-features` for schemas without tables.
 
 The [CountryInfoService schema](crates/rusuna-axum/examples/countryinfo.graphql) shows both a query root and a nested operation. Run the example with SOAP 1.1 or pass `1.2` for SOAP 1.2.
 
@@ -1041,6 +1041,25 @@ Send this query to `http://127.0.0.1:3000/graphql`. The public endpoint uses HTT
 - Faults use the `soap-fault` error code independently of HTTP status. `expose_error_body(true)` includes fault reason and detail. Transport, decoding, and response errors use `soap-source-error`.
 - SOAP queries send POST requests and share the REST retry rules for GET. Within a GraphQL request, queries with the same source, URL, headers, and body share an upstream response. Each mutation field sends a single POST in document order.
 - `schema expand-sdl` preserves `@soap` and `@xml`. `query compile-sql` reports `SoapField` for SOAP queries and mutations.
+
+### Filtering, relationships, and subscriptions
+
+Use `filter: true` on lists of response objects to add `where`, `order_by`, `limit`, and `offset`. A root also gets a `<field>_aggregate` field. An output type's `@permission` controls its visible fields and applies session-based row filters and row limits to both SOAP and REST results. Aggregate metrics use all matching rows, and the permission limit applies to `nodes`.
+
+SOAP response objects can use `@relation` to read tables and `@remote_relation` to call a remote GraphQL schema. Both SOAP and REST response objects can carry nested `@soap` and `@rest` fields. Use the parent field's GraphQL name in templates and relationship keys. A table field can call SOAP using the scalar columns its role can select, including under aggregate `nodes` and mutation `returning`.
+
+Set `subscribe: true` on a SOAP query root to poll at `SoapSource::poll_interval` (default 1 second). Subscriptions using the same source with matching URLs, HTTP headers, and XML bodies share a poll. Each subscriber receives changes to its selected, filtered, and permitted result. A subscription that selects a table relationship or a field on a table fails at startup.
+
+### Batching, pagination, and response metadata
+
+For a nested or table field returning an object, set `batch: {element: "Key", key: "id", max_size: 50}` and place the parent marker in the body, such as `body: {Key: "{{id}}"}`. The named body entry contains a single parent marker. Each request repeats the element at that position for up to `max_size` distinct non-null keys. Rusuna maps result objects back by the scalar `key` field, written as its GraphQL name or its unambiguous XML name. A null parent key resolves to null. A missing result key or a failed request produces an error at each affected field.
+
+Paginate a query list with `paginate: {cursor: {next: ["Meta", "Next"], element: "After"}}` or `paginate: {offset: {element: "Skip", size: 50}}`. The cursor path starts at the response wrapper, or at the SOAP body for `response_bare: true`. A missing, nil, or empty cursor ends the list. Offset starts at zero and stops when the response contains fewer elements than `size`. Both modes stop before repeating a request or after `max_pages` (default 10, maximum 1000). Filtering and permissions apply after the pages are joined.
+
+A generated page value replaces the matching entry in an explicit `body`, or the matching XML element in the declared arguments when `body` is omitted. If neither provides a slot, the page element follows the other request elements. For cursor pagination, the first request uses the declared body or argument value. An explicit entry such as `body: {First: "a", After: null, Last: "b"}` omits the cursor in the first request and reserves its position for later pages.
+
+On an object returned directly by `@soap`, `@response_header(name: "x-total-count")` exposes an HTTP header using the same types as REST. Declare `scalar JSON` to use a `JSON` field marked `@body`, which reads the XML-to-JSON value of the element at `result`. In a batch, each object receives the headers from its HTTP response and the raw XML-to-JSON value of its own result element.
+
 
 ## REST endpoints
 
@@ -1947,7 +1966,7 @@ nix develop --command make check
 nix build
 ```
 
-`make check` builds both GraphQL adapters and runs the REST-only integration tests with default features disabled. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d lean build --wfail`) and theorem audit (`lake -d audit build --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
+`make check` builds both GraphQL adapters and runs the HTTP data-source integration tests with default features disabled. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d lean build --wfail`) and theorem audit (`lake -d audit build --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
 
 `make bench` runs the
 measurement above, `make survey` prints the leanassay tables of the functions outside the

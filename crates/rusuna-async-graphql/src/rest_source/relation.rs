@@ -23,18 +23,18 @@ pub(super) async fn collect(
     shared: &Shared,
     ctx: &ResolverContext<'_>,
     ty: &Type,
-    value: &Json,
+    value: &RestValue<'_>,
     #[cfg(feature = "postgres")] transaction_state: Option<&mut State>,
 ) -> async_graphql::Result<Outcomes> {
     let mut outcomes = Outcomes::new();
     let catalog = shared.schema.rest_catalog();
     let has_table_relations = cfg!(feature = "postgres") && !catalog.relations.is_empty();
-    if (!has_table_relations && shared.rest.remote_relations.is_empty())
+    let has_batches = catalog.fields.values().any(|field| field.batch.is_some());
+    if (!has_table_relations && shared.rest.remote_relations.is_empty() && !has_batches)
         || !catalog.objects.contains_key(named(ty))
     {
         return Ok(outcomes);
     }
-    #[cfg(feature = "postgres")]
     let session = session(&shared.role, ctx)?;
     #[cfg(feature = "postgres")]
     let mut slot;
@@ -48,7 +48,13 @@ pub(super) async fn collect(
         None
     };
     let mut rows = Vec::new();
-    collect_rows(ty, value, path_key(ctx.path_node.as_ref()), &mut rows);
+    collect_rows(
+        ty,
+        &value.value,
+        path_key(ctx.path_node.as_ref()),
+        &mut rows,
+    );
+    let parent_soap = value.soap;
     let mut pending = vec![(named(ty), rows, vec![ctx.ctx.field()])];
     while let Some((parent, rows, selections)) = pending.pop() {
         if rows.is_empty() {
@@ -65,6 +71,40 @@ pub(super) async fn collect(
         for (alias, fields) in fields {
             let name = fields[0].name();
             let field_key = (parent.into(), name.into());
+            let column = |row, name: &str| {
+                column_value(row, name, &columns[name].key, parent_soap).unwrap_or(&Json::Null)
+            };
+            if let Some(soap) = shared.rest.soap_execution(catalog, &field_key)
+                && let Some(batch) = &soap.field.batch
+            {
+                let state = ctx.data::<RestRequest>()?;
+                let key = soap.soap.batch_column.as_deref().unwrap();
+                let results = match soap.headers(session, ctx.data_opt::<ClientHeaders>()) {
+                    Ok(headers) => {
+                        let execution = batch::Execution {
+                            state,
+                            field: soap.field,
+                            source: soap.transport(),
+                            session,
+                            headers: &headers,
+                            wrapped: false,
+                        };
+                        execution
+                            .run(
+                                batch,
+                                Some(&soap),
+                                rows.iter().map(|row| column(row.value, key)).collect(),
+                            )
+                            .await
+                    }
+                    Err(error) => vec![Err(error); rows.len()],
+                };
+                let mut prepared = state.prepared.lock().unwrap();
+                for (row, result) in rows.iter().zip(results) {
+                    prepared.insert(format!("{}.{alias}", row.path), result);
+                }
+                continue;
+            }
             #[cfg(feature = "postgres")]
             if let Some(relation) = catalog.relations.get(&field_key) {
                 let mut keys = HashMap::new();
@@ -74,7 +114,7 @@ pub(super) async fn collect(
                     let key: Vec<_> = relation
                         .columns
                         .iter()
-                        .map(|column| row.value.get(&columns[column].key).unwrap_or(&Json::Null))
+                        .map(|name| column(row.value, name))
                         .collect();
                     if key.iter().any(|value| value.is_null()) {
                         continue;
@@ -127,11 +167,7 @@ pub(super) async fn collect(
                     let key: Vec<_> = spec
                         .arguments
                         .values()
-                        .map(|template| {
-                            remote_argument(template, |name| {
-                                row.value.get(&columns[name].key).unwrap_or(&Json::Null)
-                            })
-                        })
+                        .map(|template| remote_argument(template, |name| column(row.value, name)))
                         .collect();
                     let index = *keys.entry(key.clone()).or_insert_with(|| {
                         batch_keys.push(key);
@@ -148,7 +184,8 @@ pub(super) async fn collect(
                 if catalog.objects.contains_key(child) {
                     let mut children = Vec::new();
                     for row in &rows {
-                        if let Some(value) = row.value.get(&column.key) {
+                        if let Some(value) = column_value(row.value, name, &column.key, parent_soap)
+                        {
                             collect_rows(
                                 &column.ty,
                                 value,
