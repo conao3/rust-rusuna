@@ -1,0 +1,76 @@
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+    xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+    xmlns:enc="http://schemas.xmlsoap.org/soap/encoding/"
+    xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+    xmlns:t="urn:types" targetNamespace="urn:types">
+  <wsdl:types>
+    <xsd:schema targetNamespace="urn:types" elementFormDefault="qualified">
+      <xsd:complexType name="Numbers">
+        <xsd:complexContent>
+          <xsd:restriction base="enc:Array">
+            <xsd:attribute ref="enc:arrayType" wsdl:arrayType="xsd:long[]"/>
+          </xsd:restriction>
+        </xsd:complexContent>
+      </xsd:complexType>
+      <xsd:complexType name="Record">
+        <xsd:sequence>
+          <xsd:element name="label" type="xsd:string"/>
+        </xsd:sequence>
+      </xsd:complexType>
+    </xsd:schema>
+  </wsdl:types>
+  <wsdl:message name="Input">
+    <wsdl:part name="record" type="t:Record"/>
+    <wsdl:part name="unused" type="t:Unknown"/>
+    <wsdl:part name="numbers" type="t:Numbers"/>
+  </wsdl:message>
+  <wsdl:message name="Output">
+    <wsdl:part name="result" type="t:Numbers"/>
+    <wsdl:part name="ok" type="xsd:boolean"/>
+  </wsdl:message>
+  <wsdl:message name="LiteralInput">
+    <wsdl:part name="record" type="t:Record"/>
+  </wsdl:message>
+  <wsdl:portType name="Service">
+    <wsdl:operation name="GetEncoded">
+      <wsdl:input message="t:Input"/>
+      <wsdl:output message="t:Output"/>
+    </wsdl:operation>
+    <wsdl:operation name="GetLiteral">
+      <wsdl:input message="t:LiteralInput"/>
+      <wsdl:output message="t:LiteralInput"/>
+    </wsdl:operation>
+    <wsdl:operation name="GetUnsupported">
+      <wsdl:input message="t:Input"/>
+      <wsdl:output message="t:Output"/>
+    </wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="Rpc" type="t:Service">
+    <soap:binding style="rpc" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="GetEncoded">
+      <soap:operation soapAction="urn:get-encoded"/>
+      <wsdl:input>
+        <soap:body use="encoded" parts="numbers record" namespace="urn:request"
+            encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"/>
+      </wsdl:input>
+      <wsdl:output>
+        <soap:body use="encoded" parts="ok result" namespace="urn:response"
+            encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"/>
+      </wsdl:output>
+    </wsdl:operation>
+    <wsdl:operation name="GetLiteral">
+      <soap:operation soapAction="urn:get-literal"/>
+      <wsdl:input><soap:body use="literal" namespace="urn:request"/></wsdl:input>
+      <wsdl:output><soap:body use="literal" namespace="urn:request"/></wsdl:output>
+    </wsdl:operation>
+    <wsdl:operation name="GetUnsupported">
+      <wsdl:input><soap:body use="encoded" namespace="urn:request"/></wsdl:input>
+      <wsdl:output><soap:body use="encoded" namespace="urn:response"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:service name="Service">
+    <wsdl:port name="Rpc" binding="t:Rpc">
+      <soap:address location="https://example.test/rpc"/>
+    </wsdl:port>
+  </wsdl:service>
+</wsdl:definitions>

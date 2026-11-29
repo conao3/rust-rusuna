@@ -5,14 +5,17 @@ use super::schema::{directives, string, strings};
 use super::*;
 use async_graphql_parser::Positioned;
 use async_graphql_value::ConstValue;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 pub struct SoapField {
+    pub rpc: bool,
+    pub encoded: bool,
     pub operation: String,
     pub namespace: String,
     pub action: String,
     pub body: Option<Vec<(String, Template)>>,
+    pub body_types: BTreeMap<String, &'static str>,
     pub arguments: Vec<XmlInput>,
     pub qualified: bool,
     pub request_bare: bool,
@@ -283,6 +286,26 @@ pub(super) fn definition(
         return Err(invalid("@soap request_bare requires element arguments"));
     }
     let response_bare = optional_flag(d, "response_bare")?.unwrap_or_default();
+    let encoded = optional_flag(d, "encoded")?.unwrap_or_default();
+    let rpc = match d.get_argument("style").map(|value| &value.node) {
+        None => encoded,
+        Some(ConstValue::Enum(style)) if style == "RPC" => true,
+        Some(ConstValue::Enum(style)) if style == "DOCUMENT" => false,
+        _ => return Err(invalid("@soap style must be DOCUMENT or RPC")),
+    };
+    if encoded && !rpc {
+        return Err(invalid("@soap encoded requires RPC style"));
+    }
+    if rpc && (request_bare || response_bare) {
+        return Err(invalid("@soap RPC requires request and response wrappers"));
+    }
+    if rpc
+        && arguments
+            .iter()
+            .any(|arg| arg.mapping.attribute || arg.mapping.text || arg.mapping.any)
+    {
+        return Err(invalid("@soap RPC requires element arguments"));
+    }
     let response_empty = optional_flag(d, "response_empty")?.unwrap_or_default();
     if response_empty && !field.ty.node.nullable {
         return Err(invalid("@soap response_empty requires a nullable field"));
@@ -332,6 +355,7 @@ pub(super) fn definition(
             "@soap pagination element must be a scalar request element",
         ));
     }
+    let mut body_types = BTreeMap::new();
     let body: Option<Vec<(String, Template)>> = match d.get_argument("body") {
         Some(value) => {
             let ConstValue::Object(values) = &value.node else {
@@ -353,9 +377,19 @@ pub(super) fn definition(
                                 Template(vec![TemplatePart::Literal(text.clone())])
                             }
                             ConstValue::Boolean(value) => {
+                                body_types.insert(key.to_string(), "boolean");
                                 Template(vec![TemplatePart::Literal(value.to_string())])
                             }
                             ConstValue::Number(value) => {
+                                let ty = if value.as_i64().is_some_and(|n| i32::try_from(n).is_ok())
+                                {
+                                    "int"
+                                } else if value.is_i64() || value.is_u64() {
+                                    "integer"
+                                } else {
+                                    "double"
+                                };
+                                body_types.insert(key.to_string(), ty);
                                 Template(vec![TemplatePart::Literal(value.to_string())])
                             }
                             _ => return Err(invalid("@soap body elements require scalar values")),
@@ -499,10 +533,13 @@ pub(super) fn definition(
             aggregate: false,
         },
         SoapField {
+            rpc,
+            encoded,
             operation,
             namespace,
             action: optional_string(d, "action")?.unwrap_or_default(),
             body,
+            body_types,
             arguments,
             qualified,
             request_bare,

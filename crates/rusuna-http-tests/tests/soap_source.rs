@@ -1488,7 +1488,11 @@ fn xml_child<'a, 'input>(
 ) -> roxmltree::Node<'a, 'input> {
     parent
         .children()
-        .find(|node| node.has_tag_name((namespace, name)))
+        .find(|node| {
+            node.is_element()
+                && node.tag_name().name() == name
+                && node.tag_name().namespace().unwrap_or("") == namespace
+        })
         .unwrap_or_else(|| panic!("missing {name} in {namespace}"))
 }
 
@@ -1802,5 +1806,592 @@ async fn soap_must_understand_faults_keep_their_code_and_hide_reflected_password
             "code":"soap-source-error",
             "http":{"status":400,"body":"HTTP error with [redacted]"}
         })
+    );
+}
+
+const ENC11: &str = "http://schemas.xmlsoap.org/soap/encoding/";
+const ENC12: &str = "http://www.w3.org/2003/05/soap-encoding";
+const XSD: &str = "http://www.w3.org/2001/XMLSchema";
+const XOP: &str = "http://www.w3.org/2004/08/xop/include";
+
+#[tokio::test]
+async fn rpc_literal_parts_are_unqualified_in_both_versions() {
+    for (version, envelope) in [(SoapVersion::V1_1, SOAP11), (SoapVersion::V1_2, SOAP12)] {
+        let (url, calls) = upstream(move |_, _| {
+            xml(
+                StatusCode::OK,
+                envelope,
+                concat!(
+                    r#"<r:ReadResponse xmlns:r="urn:alternate" xmlns:c="urn:child">"#,
+                    "<r:count>9</r:count><count>2</count><record><c:name>ok</c:name></record>",
+                    "</r:ReadResponse>"
+                ),
+            )
+        })
+        .await;
+        let sdl = r#"
+          type Query {
+            read(record: RecordInput!, count: Int!): RecordResponse
+              @soap(source: "api", operation: "Read", namespace: "urn:service", style: RPC)
+            fixed: RecordResponse @soap(source: "api", operation: "Read", namespace: "urn:service",
+                                        response_namespace: "urn:fixed", style: RPC)
+          }
+          input RecordInput @xml(namespace: "urn:child") { name: String! }
+          type Record @xml(namespace: "urn:child") { name: String! }
+          type RecordResponse { count: Int!, record: Record! }
+        "#;
+        let schema = schema(
+            sdl,
+            SoapSource::new("api", &url).unwrap().version(version),
+            "admin",
+        );
+        let response = query(
+            &schema,
+            r#"{ read(record: {name: "A"}, count: 1) { count record { name } }
+            fixed { count } }"#,
+            Session::new("admin"),
+        )
+        .await;
+        assert_eq!(
+            response["data"],
+            json!({"read": {"count": 2, "record": {"name": "ok"}}, "fixed": null})
+        );
+        assert_eq!(response["errors"][0]["path"], json!(["fixed"]));
+        assert_eq!(
+            response["errors"][0]["extensions"]["reason"],
+            "unexpected-response"
+        );
+        let calls = calls.lock().unwrap();
+        let call = calls
+            .iter()
+            .find(|call| call.body.contains("<record>"))
+            .unwrap();
+        let doc = roxmltree::Document::parse(&call.body).unwrap();
+        let wrapper = xml_child(
+            xml_child(doc.root_element(), envelope, "Body"),
+            "urn:service",
+            "Read",
+        );
+        let record = xml_child(wrapper, "", "record");
+        assert_eq!(xml_child(record, "urn:child", "name").text(), Some("A"));
+        assert_eq!(xml_child(wrapper, "", "count").text(), Some("1"));
+        assert!(wrapper.attribute((envelope, "encodingStyle")).is_none());
+    }
+}
+
+#[tokio::test]
+async fn rpc_encoded_types_references_and_arrays_in_both_versions() {
+    for (version, envelope, encoding) in [
+        (SoapVersion::V1_1, SOAP11, ENC11),
+        (SoapVersion::V1_2, SOAP12, ENC12),
+    ] {
+        let (url, calls) = upstream(move |_, _| {
+            let (id, reference, prefix) = if version == SoapVersion::V1_1 {
+                ("id", "href", "#")
+            } else {
+                ("e:id", "e:ref", "")
+            };
+            xml(
+                StatusCode::OK,
+                envelope,
+                &format!(
+                    r#"
+                <w:ReadResponse xmlns:w="urn:response" xmlns:e="{encoding}" xmlns:i="{XSI}">
+                  <first {reference}="{prefix}row"/>
+                  <second {reference}="{prefix}row"/>
+                  <values {reference}="{prefix}array"/>
+                  <empty i:type="e:Array"/>
+                  <nil i:type="e:Array" i:nil="1"/>
+                  <matrix i:type="e:Array"><row i:type="e:Array"><n>7</n></row></matrix>
+                </w:ReadResponse>
+                <ref xmlns:e="{encoding}" {id}="row"><label {reference}="{prefix}text"/></ref>
+                <stash xmlns:e="{encoding}"><data {id}="text">same</data></stash>
+                <ref xmlns:e="{encoding}" xmlns:i="{XSI}" {id}="array" i:type="e:Array">
+                    <different {reference}="{prefix}number"/><other i:nil="true"/><more>3</more>
+                </ref>
+                <ref xmlns:e="{encoding}" {id}="number">2</ref>
+            "#
+                ),
+            )
+        })
+        .await;
+        let sdl = r#"
+          scalar DateTime
+          type Query {
+            read(text: ID!, flag: Boolean!, ratio: Float!, time: DateTime!, values: [Int]!,
+                 empty: [Int]!, nil: [Int] @xml(nillable: true),
+                 item: RecordInput! @xml(type: "{urn:models}Model")): Result
+              @soap(source: "api", operation: "Read", namespace: "urn:service",
+                    encoded: true, elements: UNQUALIFIED,
+                    body: {text: "{{text}}", flag: "{{flag}}", ratio: "{{ratio}}", time: "{{time}}",
+                           values: "{{values}}", empty: "{{empty}}", nil: "{{nil}}", item: "{{item}}",
+                           literal: 5, enabled: true})
+          }
+          input RecordInput { amount: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}long") }
+          type Record { label: String! }
+          type Result { first: Record!, second: Record!, values: [Int], empty: [Int], nil: [Int], matrix: [[Int]] }
+        "#;
+        let schema = schema(
+            sdl,
+            SoapSource::new("api", &url).unwrap().version(version),
+            "admin",
+        );
+        let response = query(
+            &schema,
+            r#"{ read(text: "id", flag: true, ratio: 1.5,
+            time: "2026-01-01T00:00:00Z", values: [1, null], empty: [], nil: null,
+            item: {amount: "7"}) { first { label } second { label } values empty nil matrix } }"#,
+            Session::new("admin"),
+        )
+        .await;
+        assert_eq!(
+            response,
+            json!({"data": {"read": {"first": {"label": "same"}, "second": {"label": "same"},
+            "values": [2, null, 3], "empty": [], "nil": null, "matrix": [[7]]}}})
+        );
+        let calls = calls.lock().unwrap();
+        let doc = roxmltree::Document::parse(&calls[0].body).unwrap();
+        let wrapper = xml_child(
+            xml_child(doc.root_element(), envelope, "Body"),
+            "urn:service",
+            "Read",
+        );
+        assert_eq!(
+            wrapper.attribute((envelope, "encodingStyle")),
+            Some(encoding)
+        );
+        for (field, ty) in [
+            ("text", "string"),
+            ("flag", "boolean"),
+            ("ratio", "double"),
+            ("time", "dateTime"),
+            ("literal", "int"),
+            ("enabled", "boolean"),
+        ] {
+            let node = xml_child(wrapper, "", field);
+            assert_eq!(
+                qname_value(node, node.attribute((XSI, "type")).unwrap()),
+                (XSD, ty)
+            );
+        }
+        let item = xml_child(wrapper, "", "item");
+        assert_eq!(
+            qname_value(item, item.attribute((XSI, "type")).unwrap()),
+            ("urn:models", "Model")
+        );
+        let amount = xml_child(item, "", "amount");
+        assert_eq!(
+            qname_value(amount, amount.attribute((XSI, "type")).unwrap()),
+            (XSD, "long")
+        );
+        for (field, length) in [("values", 2), ("empty", 0)] {
+            let array = xml_child(wrapper, "", field);
+            assert_eq!(
+                qname_value(array, array.attribute((XSI, "type")).unwrap()),
+                (encoding, "Array")
+            );
+            assert_eq!(
+                array.children().filter(roxmltree::Node::is_element).count(),
+                length
+            );
+            if version == SoapVersion::V1_1 {
+                let size = format!("xsd:int[{length}]");
+                assert_eq!(
+                    array.attribute((encoding, "arrayType")),
+                    Some(size.as_str())
+                );
+            } else {
+                let size = length.to_string();
+                assert_eq!(
+                    array.attribute((encoding, "arraySize")),
+                    Some(size.as_str())
+                );
+                assert_eq!(array.attribute((encoding, "itemType")), Some("xsd:int"));
+            }
+        }
+        let values = xml_child(wrapper, "", "values");
+        let nil_item = values
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .nth(1)
+            .unwrap();
+        assert_eq!(nil_item.attribute((XSI, "nil")), Some("true"));
+        assert_eq!(nil_item.attribute((XSI, "type")), Some("xsd:int"));
+        assert_eq!(
+            xml_child(wrapper, "", "nil").attribute((XSI, "nil")),
+            Some("true")
+        );
+    }
+}
+
+fn qname_value<'a>(node: roxmltree::Node<'a, '_>, value: &'a str) -> (&'a str, &'a str) {
+    let (prefix, local) = value.split_once(':').unwrap();
+    (node.lookup_namespace_uri(Some(prefix)).unwrap(), local)
+}
+
+#[tokio::test]
+async fn rpc_encoded_rejects_invalid_and_excessive_reference_expansion() {
+    let doubling = (0..20)
+        .map(|n| {
+            format!(
+                r##"<ref id="n{n}"><a href="#n{}"/><b href="#n{}"/></ref>"##,
+                n + 1,
+                n + 1
+            )
+        })
+        .collect::<String>();
+    let cases = [
+        r##"<ReadResponse><value href="#a"/></ReadResponse><ref id="a"><nested href="#a"/></ref>"##
+            .into(),
+        r##"<ReadResponse><value href="#missing"/></ReadResponse>"##.into(),
+        r##"<ReadResponse><value href="https://example.test/a"/></ReadResponse>"##.into(),
+        r##"<ReadResponse><value href="#a"/></ReadResponse><ref id="a"/><ref id="a"/>"##.into(),
+        format!(
+            r##"<ReadResponse><value href="#n0"/></ReadResponse>{doubling}<ref id="n20">x</ref>"##
+        ),
+    ];
+    let (url, _) = upstream(move |_, i| xml(StatusCode::OK, SOAP11, &cases[i])).await;
+    let sdl = r#"
+        scalar JSON
+        type Query { read: JSON @soap(source: "api", operation: "Read", namespace: "urn:service",
+                                     result: ["value"], encoded: true) }
+    "#;
+    let schema = schema(sdl, SoapSource::new("api", &url).unwrap(), "admin");
+    for _ in 0..5 {
+        let response = query(&schema, "{ read }", Session::new("admin")).await;
+        assert_eq!(
+            response["errors"][0]["extensions"]["reason"], "unexpected-response",
+            "{response}"
+        );
+    }
+}
+
+#[test]
+fn soap_rejects_incompatible_rpc_directives() {
+    for options in [
+        "style: DOCUMENT, encoded: true",
+        "style: OTHER",
+        "style: \"RPC\"",
+        "encoded: \"true\"",
+        "style: RPC, request_bare: true",
+        "style: RPC, response_bare: true",
+    ] {
+        let sdl = format!(
+            r#"type Query {{ read: String @soap(source: "api", operation: "Read",
+                           namespace: "urn:service", {options}) }}"#
+        );
+        assert!(rusuna::Schema::from_sdl(&sdl).is_err(), "{sdl}");
+    }
+}
+
+const MTOM_SDL: &str = r#"
+    type Query {
+        read: Payload @soap(source: "api", operation: "Read", namespace: "urn:service")
+    }
+    type Payload { word: String, first: String, second: String }
+"#;
+
+fn xop(id: &str) -> String {
+    format!(r#"<x:Include xmlns:x="{XOP}" href="cid:{id}"/>"#)
+}
+
+fn mtom_body(root: &str, envelope: &str) -> String {
+    format!(r#"<s:Envelope xmlns:s="{envelope}"><s:Body>{root}</s:Body></s:Envelope>"#)
+}
+
+fn mime_package(parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (headers, data) in parts {
+        body.extend_from_slice(b"--demo\r\n");
+        body.extend_from_slice(headers.as_bytes());
+        body.extend_from_slice(b"\r\n\r\n");
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--demo--\r\n");
+    body
+}
+
+fn mtom_response(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response {
+    (status, [("content-type", content_type)], body).into_response()
+}
+
+#[tokio::test]
+async fn mtom_resolves_binary_and_base64_parts_with_charset_and_root_selection() {
+    const TYPE11: &str = "multipart/related; type=application/xop+xml; boundary=demo";
+    const TYPE12: &str = r#"multipart/related; boundary="demo"; type="application/xop+xml"; start="<root@example.test>"; start-info="application/soap+xml""#;
+    let (url, _) = upstream(move |_, i| {
+        let payload = format!(r#"<ReadResponse xmlns="urn:service"><word>café</word><first>{}</first>{}</ReadResponse>"#,
+            xop("data%2Bfile%40example.test"),
+            if i == 1 { format!("<second>{}</second>", xop("base64")) } else { String::new() });
+        if i == 0 {
+            let root = mtom_body(&payload, SOAP11);
+            let latin1: Vec<_> = root.chars().map(|c| c as u8).collect();
+            return mtom_response(StatusCode::OK, TYPE11, mime_package(&[
+                ("Content-Type: application/xop+xml; type=text/xml; charset=iso-8859-1\r\nContent-Transfer-Encoding: 8bit", &latin1),
+                ("Content-ID: <data+file@example.test>\r\nContent-Transfer-Encoding: binary", b"\x00\xff\r\n--demo-other\r\n"),
+            ]));
+        }
+        let text = mtom_body(&payload, SOAP12);
+        let utf16: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        mtom_response(StatusCode::OK, TYPE12, mime_package(&[
+            ("Content-ID: <data+file@example.test>\r\nContent-Transfer-Encoding: binary", b"\x01\x02"),
+            ("Content-Type: application/xop+xml;\r\n type=\"application/soap+xml\"; charset=utf-16le\r\nContent-ID: <root@example.test>\r\nContent-Transfer-Encoding: binary", &utf16),
+            ("Content-ID: <base64>\r\nContent-Transfer-Encoding: BASE64", b"YQ\r\n=="),
+        ]))
+    }).await;
+    for (version, first, second) in [
+        (
+            SoapVersion::V1_1,
+            STANDARD.encode(b"\x00\xff\r\n--demo-other\r\n"),
+            Json::Null,
+        ),
+        (SoapVersion::V1_2, "AQI=".into(), json!("YQ==")),
+    ] {
+        let schema = schema(
+            MTOM_SDL,
+            SoapSource::new("api", &url).unwrap().version(version),
+            "admin",
+        );
+        assert_eq!(
+            query(
+                &schema,
+                "{ read { word first second } }",
+                Session::new("admin")
+            )
+            .await,
+            json!({"data": {"read": {"word": "café", "first": first, "second": second}}})
+        );
+    }
+}
+
+#[tokio::test]
+async fn mtom_exposes_fault_details_at_http_error_status() {
+    let (url, _) = upstream(move |_, _| {
+        let body = mtom_body(&format!("<s:Fault><faultcode>s:Server</faultcode><detail><bytes>{}</bytes></detail></s:Fault>", xop("error")), SOAP11);
+        mtom_response(StatusCode::INTERNAL_SERVER_ERROR, "multipart/related; type=application/xop+xml; boundary=demo", mime_package(&[
+            ("Content-Type: application/xop+xml; type=\"text/xml\"", body.as_bytes()),
+            ("Content-ID: <error>\r\nContent-Transfer-Encoding: binary", b"fault"),
+        ]))
+    }).await;
+    let schema = schema(
+        MTOM_SDL,
+        SoapSource::new("api", &url)
+            .unwrap()
+            .expose_error_body(true),
+        "admin",
+    );
+    let response = query(&schema, "{ read { first } }", Session::new("admin")).await;
+    assert_eq!(
+        response["errors"][0]["extensions"],
+        json!({"code": "soap-fault", "fault": {"code": "s:Server", "detail": {"bytes": "ZmF1bHQ="}}})
+    );
+}
+
+#[tokio::test]
+async fn mtom_rejects_malformed_packages_and_bounds_wire_and_expanded_sizes() {
+    const MEDIA: &str = "multipart/related; type=application/xop+xml; boundary=demo";
+    let (url, _) = upstream(move |_, i| {
+        let payload = format!(
+            r#"<ReadResponse xmlns="urn:service"><first>{}</first>{}</ReadResponse>"#,
+            xop(if i == 0 { "missing" } else { "data" }),
+            if i == 7 {
+                format!("<second>{}</second>", xop("data"))
+            } else {
+                String::new()
+            }
+        );
+        let root = mtom_body(&payload, SOAP11);
+        let data = vec![0xff; if i >= 6 { 500 } else { 1 }];
+        let mut parts: Vec<(&str, &[u8])> = vec![
+            (
+                "Content-Type: application/xop+xml; type=text/xml",
+                root.as_bytes(),
+            ),
+            (
+                if i == 2 {
+                    "Content-ID: <data>\r\nContent-Transfer-Encoding: quoted-printable"
+                } else {
+                    "Content-ID: <data>\r\nContent-Transfer-Encoding: binary"
+                },
+                &data,
+            ),
+        ];
+        if i == 1 {
+            parts.push(parts[1]);
+        }
+        if i == 5 {
+            let size = vec![b'a'; 17 * 1024];
+            parts.push(("Content-ID: <extra>\r\nX-Fill: ", b""));
+            let body = mime_package(&parts);
+            let pos = body
+                .windows(8)
+                .position(|bytes| bytes == b"X-Fill: ")
+                .unwrap()
+                + 8;
+            let oversized = [&body[..pos], &size, &body[pos..]].concat();
+            return mtom_response(StatusCode::OK, MEDIA, oversized);
+        }
+        let mut body = mime_package(&parts);
+        if i == 4 {
+            body.truncate(body.len() - "--demo--\r\n".len());
+        }
+        let media = if i == 3 {
+            "multipart/related; type=application/xop+xml"
+        } else {
+            MEDIA
+        };
+        mtom_response(StatusCode::OK, media, body)
+    })
+    .await;
+    for (limit, reason) in [
+        (32_768, "unexpected-response"),
+        (32_768, "unexpected-response"),
+        (32_768, "unexpected-response"),
+        (32_768, "unexpected-response"),
+        (32_768, "unexpected-response"),
+        (32_768, "unexpected-response"),
+        (600, "too-large"),
+        (1100, "too-large"),
+    ] {
+        let schema = schema(
+            MTOM_SDL,
+            SoapSource::new("api", &url).unwrap().max_body_bytes(limit),
+            "admin",
+        );
+        let response = query(&schema, "{ read { first second } }", Session::new("admin")).await;
+        assert_eq!(
+            response["errors"][0]["extensions"]["reason"], reason,
+            "{response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rpc_filter_batch_and_subscription_handle_missing_keys() {
+    let (url, calls) = upstream(|call, _| {
+        if call.body.contains("<m:Read ") {
+            return xml(StatusCode::OK, SOAP11, r#"<r:ReadResponse xmlns:r="urn:service">
+                <row><id>1</id></row><row><id>2</id></row><row><id>3</id></row><row><id>2</id></row>
+                </r:ReadResponse>"#);
+        }
+        assert!(call.body.contains("<Key>2</Key><Key>3</Key>") || call.body.contains("<Key>3</Key>"), "{}", call.body);
+        xml(StatusCode::OK, SOAP11, r#"<r:LookupResponse xmlns:r="urn:service"><row><id>2</id><name>two</name></row></r:LookupResponse>"#)
+    }).await;
+    let sdl = r#"
+        type Query {
+            read: [Row!]! @soap(source: "api", operation: "Read", namespace: "urn:service",
+                                style: RPC, elements: UNQUALIFIED, result: ["row"], filter: true, subscribe: true)
+        }
+        type Row {
+            id: Int!
+            detail: Detail @soap(source: "api", operation: "Lookup", namespace: "urn:service",
+                                 style: RPC, elements: UNQUALIFIED, result: ["row"], body: {Key: "{{id}}"},
+                                 batch: {element: "Key", key: "id", max_size: 10})
+            required: Detail! @soap(source: "api", operation: "Lookup", namespace: "urn:service",
+                                    style: RPC, elements: UNQUALIFIED, result: ["row"], body: {Key: "{{id}}"},
+                                    batch: {element: "Key", key: "id", max_size: 10})
+        }
+        type Detail { id: Int!, name: String! }
+    "#;
+    let schema = schema(sdl, SoapSource::new("api", &url).unwrap(), "admin");
+    let mut stream = schema.execute_stream(
+        Request::new(
+            r#"subscription {
+        read(where: {id: {_gte: 2}}) { id detail { name } }
+    }"#,
+        )
+        .data(Session::new("admin")),
+    );
+    let data = serde_json::to_value(stream.next().await.unwrap()).unwrap();
+    assert_eq!(
+        data,
+        json!({"data": {"read": [
+            {"id": 2, "detail": {"name": "two"}}, {"id": 3, "detail": null}, {"id": 2, "detail": {"name": "two"}}
+        ]}})
+    );
+    drop(stream);
+    let response = query(
+        &schema,
+        "{ read(where: {id: {_eq: 3}}) { required { name } } }",
+        Session::new("admin"),
+    )
+    .await;
+    assert_eq!(
+        response["errors"][0]["extensions"]["reason"], "unexpected-response",
+        "{response}"
+    );
+    let calls = calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.body.contains("<m:Lookup "))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn generated_rpc_sdl_runs_literal_and_encoded_operations() {
+    let sdl = rusuna_cli::import_wsdl(
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../rusuna-cli/tests/fixtures/wsdl/rpc.wsdl"
+        )),
+        "api",
+        &[],
+        &[],
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!(
+        sdl.contains("# Skipped GetUnsupported: unknown XSD type {urn:types}Unknown"),
+        "{sdl}"
+    );
+    let (url, _) = upstream(|call, _| {
+        let rpc_reply = |payload| ([("content-type", "text/xml")], payload).into_response();
+        let encoded = call.headers["soapaction"] == "\"urn:get-encoded\"";
+        let doc = roxmltree::Document::parse(&call.body).unwrap();
+        let encoding = "http://schemas.xmlsoap.org/soap/encoding/";
+        let xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        let operation = if encoded { "GetEncoded" } else { "GetLiteral" };
+        let wrapper = doc.descendants().find(|node| node.has_tag_name(("urn:request", operation))).unwrap();
+        let parts: Vec<_> = wrapper.children().filter(roxmltree::Node::is_element).collect();
+        let record = parts.last().unwrap();
+        assert!(record.has_tag_name("record"));
+        assert!(record.tag_name().namespace().is_none());
+        assert_eq!(record.first_element_child().unwrap().tag_name().namespace(), Some("urn:types"));
+        assert_eq!(record.first_element_child().unwrap().text(), Some("sample"));
+        if encoded {
+            assert_eq!(parts.len(), 2);
+            assert_eq!(wrapper.attribute((SOAP11, "encodingStyle")), Some(encoding));
+            assert_eq!(parts[0].tag_name().name(), "numbers");
+            assert_eq!(parts[0].attribute((encoding, "arrayType")), Some("xsd:long[2]"));
+            assert_eq!(parts[0].first_element_child().unwrap().attribute((xsi, "type")), Some("xsd:long"));
+            rpc_reply(format!(r##"<s:Envelope xmlns:s="{SOAP11}" xmlns:i="{xsi}" xmlns:e="{encoding}">
+                <s:Body><r:GetEncodedResponse xmlns:r="urn:response"><result href="#array"/><ok>1</ok></r:GetEncodedResponse>
+                <ref id="array" i:type="e:Array"><n>9223372036854775807</n><p>2</p></ref></s:Body></s:Envelope>"##))
+        } else {
+            assert_eq!(parts.len(), 1);
+            assert!(wrapper.attribute((SOAP11, "encodingStyle")).is_none());
+            rpc_reply(format!(r#"<s:Envelope xmlns:s="{SOAP11}"><s:Body><r:GetLiteralResponse xmlns:r="urn:literal-response">
+                <record><t:label xmlns:t="urn:types">ok</t:label></record></r:GetLiteralResponse></s:Body></s:Envelope>"#))
+        }
+    }).await;
+    let schema = schema(&sdl, SoapSource::new("api", &url).unwrap(), "admin");
+    let data = query(
+        &schema,
+        r#"{
+        get_encoded(numbers: ["9223372036854775807", "2"], record: {label: "sample"}) { result ok }
+        get_literal(record: {label: "sample"}) { label }
+    }"#,
+        Session::new("admin"),
+    )
+    .await;
+    assert_eq!(
+        data,
+        json!({"data": {"get_encoded": {"result": ["9223372036854775807", "2"], "ok": true},
+        "get_literal": {"label": "ok"}}})
     );
 }

@@ -58,6 +58,8 @@ pub(super) fn directives<'a>(
                 "action",
                 "body",
                 "elements",
+                "style",
+                "encoded",
                 "request_bare",
                 "response",
                 "response_namespace",

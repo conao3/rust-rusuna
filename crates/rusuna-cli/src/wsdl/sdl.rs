@@ -14,15 +14,17 @@ struct Definition {
     schema: *const SchemaDoc,
     direction: Direction,
     namespace: String,
+    encoded: bool,
 }
 
 impl Definition {
-    fn new(decl: Decl<'_>, direction: Direction, namespace: &str) -> Self {
+    fn new(decl: Decl<'_>, direction: Direction, namespace: &str, encoded: bool) -> Self {
         Self {
             node: from_ref(decl.node),
             schema: from_ref(decl.schema),
             direction,
             namespace: namespace.into(),
+            encoded,
         }
     }
 }
@@ -35,6 +37,7 @@ pub(super) struct Types<'a> {
     new_keys: Vec<Definition>,
     new_names: Vec<String>,
     json: bool,
+    encoded: bool,
 }
 
 struct Field {
@@ -53,6 +56,7 @@ impl<'a> Types<'a> {
             new_keys: Vec::new(),
             new_names: Vec::new(),
             json: false,
+            encoded: false,
         }
     }
 
@@ -65,6 +69,7 @@ impl<'a> Types<'a> {
     ) -> Result<String, String> {
         let json = self.json;
         let definitions = self.definitions.len();
+        self.encoded = operation.encoded;
         let result = self.root_field(operation, name, source, roles);
         if result.is_err() {
             self.json = json;
@@ -92,8 +97,9 @@ impl<'a> Types<'a> {
         let stem = type_name(name);
         let mut request = operation.name;
         let mut namespace = operation.namespace.as_str();
-        let mut request_bare = true;
-        let inputs = if let [part] = operation.input.parts.as_slice()
+        let mut request_bare = !operation.rpc;
+        let inputs = if !operation.rpc
+            && let [part] = operation.input.parts.as_slice()
             && !operation.input.bare
             && let Some(members) = self.complex_members(part.ty)?
         {
@@ -104,7 +110,13 @@ impl<'a> Types<'a> {
         } else {
             operation.input.parts.clone()
         };
-        let arguments = self.members(&inputs, &stem, Direction::Input, namespace, 0)?;
+        let arguments = self.members(
+            &inputs,
+            &stem,
+            Direction::Input,
+            if operation.rpc { "" } else { namespace },
+            0,
+        )?;
         let arguments = if arguments.is_empty() {
             String::new()
         } else {
@@ -123,79 +135,121 @@ impl<'a> Types<'a> {
         if request_bare {
             directive.push_str(", request_bare: true");
         }
-        let output = match operation.output.parts.as_slice() {
-            [] => {
-                directive.push_str(", response_empty: true");
-                self.json()
+        let output = if operation.rpc {
+            directive.push_str(", style: RPC, elements: UNQUALIFIED");
+            if operation.encoded {
+                directive.push_str(", encoded: true");
             }
-            [part] if operation.output.bare => {
-                if self.complex_members(part.ty)?.is_some_and(|f| f.is_empty()) {
+            if let Some(response_namespace) = operation.output.namespace
+                && response_namespace != namespace
+            {
+                write!(
+                    directive,
+                    ", response_namespace: {}",
+                    quote(response_namespace)
+                )
+                .unwrap();
+            }
+            match operation.output.parts.as_slice() {
+                [] => {
                     directive.push_str(", response_empty: true");
                     self.json()
-                } else {
-                    directive.push_str(", response_bare: true");
+                }
+                [part] => {
                     write!(
                         directive,
                         ", result: {}",
                         strings([part.name.local.as_str()])
                     )
                     .unwrap();
-                    self.field(
-                        part,
-                        &format!("{stem}Response"),
-                        Direction::Output,
-                        namespace,
-                        0,
-                    )?
+                    self.field(part, &format!("{stem}Result"), Direction::Output, "", 0)?
+                }
+                parts => {
+                    let name = self.allocate(format!("{stem}Response"));
+                    let members = self.members(parts, &name, Direction::Output, "", 0)?;
+                    self.object(&name, Direction::Output, &members);
+                    Field {
+                        ty: format!("{name}!"),
+                        mapping: String::new(),
+                        default: String::new(),
+                    }
                 }
             }
-            [part] => {
-                if part.name.local != format!("{request}Response") {
-                    write!(directive, ", response: {}", quote(&part.name.local)).unwrap();
+        } else {
+            match operation.output.parts.as_slice() {
+                [] => {
+                    directive.push_str(", response_empty: true");
+                    self.json()
                 }
-                let response_ns = part.name.namespace.as_str();
-                if response_ns != namespace {
-                    write!(directive, ", response_namespace: {}", quote(response_ns)).unwrap();
-                }
-                let members = self.complex_members(part.ty)?;
-                match members.as_deref() {
-                    Some([]) => {
+                [part] if operation.output.bare => {
+                    if self.complex_members(part.ty)?.is_some_and(|f| f.is_empty()) {
                         directive.push_str(", response_empty: true");
                         self.json()
-                    }
-                    Some([result]) if result.kind == Kind::Element => {
+                    } else {
+                        directive.push_str(", response_bare: true");
                         write!(
                             directive,
                             ", result: {}",
-                            strings([result.name.local.as_str()])
+                            strings([part.name.local.as_str()])
                         )
                         .unwrap();
                         self.field(
-                            result,
-                            &format!("{stem}Result"),
+                            part,
+                            &format!("{stem}Response"),
                             Direction::Output,
-                            response_ns,
+                            namespace,
                             0,
                         )?
                     }
-                    _ => self.field(
-                        part,
-                        &format!("{stem}Response"),
-                        Direction::Output,
-                        response_ns,
-                        0,
-                    )?,
                 }
-            }
-            parts => {
-                directive.push_str(", response_bare: true");
-                let name = self.allocate(format!("{stem}Response"));
-                let members = self.members(parts, &name, Direction::Output, namespace, 0)?;
-                self.object(&name, Direction::Output, &members);
-                Field {
-                    ty: format!("{name}!"),
-                    mapping: String::new(),
-                    default: String::new(),
+                [part] => {
+                    if part.name.local != format!("{request}Response") {
+                        write!(directive, ", response: {}", quote(&part.name.local)).unwrap();
+                    }
+                    let response_ns = part.name.namespace.as_str();
+                    if response_ns != namespace {
+                        write!(directive, ", response_namespace: {}", quote(response_ns)).unwrap();
+                    }
+                    let members = self.complex_members(part.ty)?;
+                    match members.as_deref() {
+                        Some([]) => {
+                            directive.push_str(", response_empty: true");
+                            self.json()
+                        }
+                        Some([result]) if result.kind == Kind::Element => {
+                            write!(
+                                directive,
+                                ", result: {}",
+                                strings([result.name.local.as_str()])
+                            )
+                            .unwrap();
+                            self.field(
+                                result,
+                                &format!("{stem}Result"),
+                                Direction::Output,
+                                response_ns,
+                                0,
+                            )?
+                        }
+                        _ => self.field(
+                            part,
+                            &format!("{stem}Response"),
+                            Direction::Output,
+                            response_ns,
+                            0,
+                        )?,
+                    }
+                }
+                parts => {
+                    directive.push_str(", response_bare: true");
+                    let name = self.allocate(format!("{stem}Response"));
+                    let members = self.members(parts, &name, Direction::Output, namespace, 0)?;
+                    self.object(&name, Direction::Output, &members);
+                    Field {
+                        ty: format!("{name}!"),
+                        mapping: String::new(),
+                        default: String::new(),
+                    }
                 }
             }
         };
@@ -254,7 +308,7 @@ impl<'a> Types<'a> {
         if let Type::Declared(decl) = ty
             && decl.node.is(super::XSD, "complexType")
         {
-            let key = Definition::new(decl, direction, namespace);
+            let key = Definition::new(decl, direction, namespace, self.encoded);
             if let Some(name) = self.generated.get(&key) {
                 return Ok(name.clone());
             }
@@ -276,7 +330,7 @@ impl<'a> Types<'a> {
             Simple::Scalar("JSON") => Ok(self.json().ty),
             Simple::Scalar(scalar) => Ok(scalar.into()),
             Simple::Enum(decl, values) => {
-                let key = Definition::new(decl, Direction::Output, "");
+                let key = Definition::new(decl, Direction::Output, "", false);
                 if let Some(name) = self.generated.get(&key) {
                     return Ok(name.clone());
                 }
@@ -317,7 +371,14 @@ impl<'a> Types<'a> {
         if member.nillable && direction == Direction::Input {
             xml.push("nillable: true".into());
         }
-        let wrapper = if member.repeated || member.kind != Kind::Element {
+        let encoded_array = if self.encoded {
+            self.schemas.encoded_array(member.ty)?
+        } else {
+            None
+        };
+        let mut wire_type = member.xsi_type.clone();
+        let wrapper = if encoded_array.is_some() || member.repeated || member.kind != Kind::Element
+        {
             None
         } else {
             self.complex_members(member.ty)?.and_then(|members| {
@@ -327,8 +388,20 @@ impl<'a> Types<'a> {
                     .then_some(item)
             })
         };
-        let mut ty = if let Some(item) = wrapper {
+        let mut ty = if let Some((item, name)) = encoded_array {
+            if member.repeated {
+                return Err("repeated SOAP encoded Array fields are unsupported".into());
+            }
+            xml.push("item: \"item\"".into());
+            if !namespace.is_empty() {
+                xml.push("item_namespace: \"\"".into());
+            }
+            let (ty, leaf) = self.array_item(item, name, hint, direction, depth + 1)?;
+            wire_type = Some(leaf);
+            format!("[{ty}]")
+        } else if let Some(item) = wrapper {
             let item_namespace = &item.name.namespace;
+            wire_type = item.xsi_type.clone();
             xml.push(format!("item: {}", quote(&item.name.local)));
             if item_namespace != namespace {
                 xml.push(format!("item_namespace: {}", quote(item_namespace)));
@@ -352,6 +425,13 @@ impl<'a> Types<'a> {
                 ty
             }
         };
+        if self.encoded
+            && direction == Direction::Input
+            && member.kind == Kind::Element
+            && let Some(name) = wire_type
+        {
+            xml.push(format!("type: {}", quote(&name.to_string())));
+        }
         let default = if direction == Direction::Input && !ty.starts_with('[') {
             self.default(member, &ty)
         } else {
@@ -370,6 +450,25 @@ impl<'a> Types<'a> {
             mapping,
             default,
         })
+    }
+
+    fn array_item(
+        &mut self,
+        ty: Type<'a>,
+        name: super::xml::Name,
+        hint: &str,
+        direction: Direction,
+        depth: usize,
+    ) -> Result<(String, super::xml::Name), String> {
+        if depth >= MAX_DEPTH {
+            return Err("SOAP encoded array nesting exceeds 128 levels".into());
+        }
+        if let Some((item, item_name)) = self.schemas.encoded_array(ty)? {
+            let (inner, name) = self.array_item(item, item_name, hint, direction, depth + 1)?;
+            return Ok((format!("[{inner}]"), name));
+        }
+        let ty = self.ty(ty, &format!("{hint}Item"), direction, "", depth)?;
+        Ok((ty, name))
     }
 
     fn default(&self, member: &Member<'a>, ty: &str) -> String {

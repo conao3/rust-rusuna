@@ -51,7 +51,11 @@ impl Node {
     }
 
     pub fn qname(&self, key: &str, fallback: &str) -> Result<Name, String> {
-        let value = self.required(key)?.trim();
+        self.resolve_qname(key, self.required(key)?, fallback)
+    }
+
+    pub fn resolve_qname(&self, key: &str, value: &str, fallback: &str) -> Result<Name, String> {
+        let value = value.trim();
         let (namespace, local) = match value.split_once(':') {
             Some(("xml", local)) => ("http://www.w3.org/XML/1998/namespace", local),
             Some((prefix, local)) => (
@@ -66,7 +70,7 @@ impl Node {
                 value,
             ),
         };
-        if local.is_empty() || local.contains(':') || local.contains(char::is_whitespace) {
+        if !rusuna::valid_xml_name(local) {
             return Err(format!("invalid QName {value:?} in {key}"));
         }
         Ok(Name::new(namespace, local))
@@ -119,9 +123,15 @@ fn element(start: &BytesStart<'_>, resolver: &NamespaceResolver) -> Result<Node,
             .map_err(|error| error.to_string())?;
         if attr.key.as_namespace_binding().is_none() {
             let (ns, name) = resolver.resolve_attribute(attr.key);
-            if namespace(ns)?.is_empty() {
-                node.attributes
-                    .insert(name.as_ref().into(), value.into_owned());
+            let ns = namespace(ns)?;
+            let local = name.as_ref();
+            let key = if ns.is_empty() {
+                local.to_owned()
+            } else {
+                format!("{{{ns}}}{local}")
+            };
+            if node.attributes.insert(key, value.into_owned()).is_some() {
+                return Err("duplicate expanded XML attribute".into());
             }
         }
     }

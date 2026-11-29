@@ -1,5 +1,5 @@
-use super::XSD;
 use super::xml::{MAX_DEPTH, Name, Node};
+use super::{SOAP11_ENC, SOAP12_ENC, WSDL, XSD};
 use crate::sdl::valid_name;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,6 +51,7 @@ pub(super) enum Kind {
 pub(super) struct Member<'a> {
     pub name: Name,
     pub ty: Type<'a>,
+    pub xsi_type: Option<Name>,
     pub kind: Kind,
     pub optional: bool,
     pub repeated: bool,
@@ -152,6 +153,51 @@ impl<'a> Schemas<'a> {
         self.definition("type", name).map(Type::Declared)
     }
 
+    pub fn rpc_part(&self, name: &str, ty: Name) -> Result<Member<'a>, String> {
+        Ok(Member {
+            name: Name::new("", name),
+            ty: self.type_ref(&ty)?,
+            xsi_type: Some(ty),
+            kind: Kind::Element,
+            optional: false,
+            repeated: false,
+            nillable: false,
+            default: None,
+        })
+    }
+
+    pub fn encoded_array(&self, ty: Type<'a>) -> Result<Option<(Type<'a>, Name)>, String> {
+        let Type::Declared(decl) = ty else {
+            return Ok(None);
+        };
+        let Some(restriction) = decl
+            .node
+            .child(XSD, "complexContent")
+            .and_then(|content| content.child(XSD, "restriction"))
+        else {
+            return Ok(None);
+        };
+        let base = decl.at(restriction).qname("base")?;
+        if !matches!(base.namespace.as_str(), SOAP11_ENC | SOAP12_ENC) || base.local != "Array" {
+            return Ok(None);
+        }
+        let key = format!("{{{WSDL}}}arrayType");
+        let mut attributes = restriction
+            .children(XSD, "attribute")
+            .filter_map(|attribute| attribute.attr(&key).map(|value| (attribute, value)));
+        let (attribute, value) = attributes
+            .next()
+            .ok_or("SOAP encoded Array requires wsdl:arrayType")?;
+        let array = || format!("unsupported SOAP encoded array type {value:?}");
+        let (name, dimensions) = value.trim().split_once('[').ok_or_else(array)?;
+        let length = dimensions.strip_suffix(']').ok_or_else(array)?;
+        if attributes.next().is_some() || !length.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(array());
+        }
+        let name = attribute.resolve_qname(&key, name, "")?;
+        Ok(Some((self.type_ref(&name)?, name)))
+    }
+
     pub fn global_element(&self, name: &Name) -> Result<Member<'a>, String> {
         self.member(
             self.definition("element", name)?,
@@ -204,8 +250,13 @@ impl<'a> Schemas<'a> {
         if kind == Kind::Element && yes(target.node.attr("abstract")) {
             return Err(format!("abstract XSD element {name} requires substitution"));
         }
-        let ty = if target.node.attr("type").is_some() {
-            self.type_ref(&target.qname("type")?)?
+        let xsi_type = target
+            .node
+            .attr("type")
+            .map(|_| target.qname("type"))
+            .transpose()?;
+        let ty = if let Some(name) = &xsi_type {
+            self.type_ref(name)?
         } else if let Some(inline) = target
             .node
             .children
@@ -221,6 +272,7 @@ impl<'a> Schemas<'a> {
         Ok(Member {
             name,
             ty,
+            xsi_type,
             kind,
             optional: if kind == Kind::Attribute {
                 decl.node.attr("use") != Some("required")
@@ -336,6 +388,7 @@ impl<'a> Schemas<'a> {
                         members.push(Member {
                             name: Name::new("", "any"),
                             ty: Type::Scalar("JSON"),
+                            xsi_type: None,
                             kind: Kind::Any,
                             optional: true,
                             repeated: false,
@@ -382,6 +435,7 @@ impl<'a> Schemas<'a> {
                         _ if simple => members.push(Member {
                             name: Name::new("", "value"),
                             ty: base,
+                            xsi_type: None,
                             kind: Kind::Text,
                             optional: false,
                             repeated: false,

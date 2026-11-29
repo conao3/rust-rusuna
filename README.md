@@ -1030,9 +1030,9 @@ Send this query to `http://127.0.0.1:3000/graphql`. The public endpoint uses HTT
 - `operation` and `namespace` name the XML operation. `action` sets the quoted SOAP 1.1 `SOAPAction` header or the SOAP 1.2 content type parameter. An empty action is the default.
 - `request_bare: true` writes arguments directly in the SOAP body. `response_bare: true` starts result projection at the body. `response_namespace` selects a response wrapper namespace, and `response_empty: true` maps a successful response to null.
 - Requests emit child elements in the declaration order of the arguments and input fields. `body` supplies an explicit order and element names. Its templates can reference field arguments, parent scalar fields on nested calls, and session variables. A body element whose entire template is one argument marker uses the argument's GraphQL type and XML mapping. Use `@column(name:)` to rename an argument or input field.
-- Lists write consecutive elements of the same name. `@xml(item: "entry")` writes a wrapper containing the named entries. An empty list with a wrapper writes an empty wrapper. Omitted values write no element. An explicit null writes an element with `xsi:nil="true"` when `@xml(nillable: true)` applies.
+- In literal requests, lists write consecutive elements of the same name. `@xml(item: "entry")` writes a wrapper containing the named entries. An empty list with a wrapper writes an empty wrapper. Omitted values write no element. An explicit null writes an element with `xsi:nil="true"` when `@xml(nillable: true)` applies.
 - `@xml(namespace:)` on a field or its named type overrides the inherited element namespace. Child elements start with the operation namespace for `elements: QUALIFIED` and the empty namespace for `elements: UNQUALIFIED`. `@xml(attribute: true)` maps a scalar to an attribute, with the empty namespace by default. `@xml(text: true)` maps a scalar to its enclosing element's text.
-- `@xml(type: "{urn:models}Order")` writes an `xsi:type` attribute with a QName bound to `urn:models`. On a wrapped list, a field-level `type` applies to the wrapper and the named input type's `type` applies to the entries. Read the lexical QName from a response with `@column(name: "type") @xml(attribute: true, namespace: "http://www.w3.org/2001/XMLSchema-instance")`.
+- `@xml(type: "{urn:models}Order")` writes an `xsi:type` attribute with a QName bound to `urn:models`. On a literal wrapped list, a field-level `type` applies to the wrapper and the named input type's `type` applies to the entries. Read the lexical QName from a response with `@column(name: "type") @xml(attribute: true, namespace: "http://www.w3.org/2001/XMLSchema-instance")`.
 - `response` defaults to `<operation>Response`. `result` follows a path within that element. Output fields use their GraphQL name or `@column(name:)` as the XML local name. Use `ignore_namespaces(true)` for services that vary application element namespaces.
 - Repeated elements decode to lists, including a single matching element or an empty list. `@xml(item:)` reads entries from a list wrapper. Use nullable fields to represent the alternatives in an XML Schema choice. `JSON` maps children to keys, repeated children to arrays, and attributes to keys prefixed with `@`. Non-whitespace text on an element with attributes appears under `#text`.
 - `@xml(item_namespace:)` overrides the namespace of items inside a list wrapper. `item_nillable` controls whether a null item is written as `xsi:nil`, independently of the wrapper. `@xml(any: true)` maps unmatched XML children to a JSON object. On input, keys are XML child names, arrays repeat child elements, `@name` names an attribute, and `#text` supplies element text.
@@ -1041,6 +1041,27 @@ Send this query to `http://127.0.0.1:3000/graphql`. The public endpoint uses HTT
 - Faults use the `soap-fault` error code independently of HTTP status. `expose_error_body(true)` includes fault reason and detail. Transport, decoding, and response errors use `soap-source-error`.
 - SOAP queries send POST requests and share the REST retry rules for GET. Within a GraphQL request, queries with the same source, URL, HTTP headers, rendered SOAP headers, and body share an upstream response. Each mutation field sends a single POST in document order.
 - `schema expand-sdl` preserves `@soap`, `@xml`, and `@soap_header`. `query compile-sql` reports `SoapField` for SOAP queries and mutations.
+
+### RPC and encoded SOAP
+
+Document style is the default. Set `style: RPC` for an operation with explicit message parts. The request wrapper uses `namespace` and the direct part elements are unqualified. Children of a part use the usual `elements` and `@xml(namespace:)` rules. The response uses the configured wrapper name, which defaults to `<operation>Response`. Its direct parts are also unqualified. Rusuna prefers the operation namespace for the response wrapper and accepts a different namespace when `response_namespace` is omitted.
+
+Set `encoded: true` for RPC with SOAP Encoding, in either SOAP version. Each request element receives an `xsi:type`. Rusuna uses the type in `@xml(type:)` when supplied, uses the operation namespace for named input objects, and maps GraphQL scalars to XML Schema types such as `xsd:string`, `xsd:int`, `xsd:double`, `xsd:boolean`, and `xsd:dateTime`. Lists write a SOAP Encoding `Array` with version-specific item type and size attributes. For an encoded list, `@xml(type:)` supplies the item type and `@xml(item:)` can name the item elements.
+
+Encoded responses resolve SOAP 1.1 `href` and `id` or SOAP 1.2 `enc:ref` and `enc:id` throughout the body. Encoded arrays read their children in order regardless of the item names. Reference expansion has a budget of 65,536 element visits, a depth limit of 128, and a byte budget of `max_body_bytes` for copied XML names and content. Invalid references, cycles, and exhausted reference budgets produce `soap-source-error` with reason `unexpected-response`.
+
+### MTOM responses
+
+SOAP 1.1 and 1.2 responses can use `multipart/related` with `type="application/xop+xml"`. Rusuna reads the root part selected by `start`, or the first part when `start` is omitted. Each `xop:Include` supplies the base64 string of the part identified by its percent-decoded `cid:` URI. The same XML charset and fault rules apply to the root part.
+
+The wire response, including attachment bytes and MIME headers, counts toward `max_body_bytes`. The UTF-8 length of the decoded root XML plus the base64 text inserted for each include is subject to the same limit. Rusuna accepts up to 1,024 parts and 16 KiB of headers per part, with `binary`, `8bit`, `7bit`, or `base64` transfer encoding.
+
+### SOAP limitations
+
+- XML signature and encryption
+- WS-ReliableMessaging
+- WSDL 2.0
+- Attachments in requests
 
 ### Filtering, relationships, and subscriptions
 
@@ -1071,7 +1092,7 @@ let source = SoapSource::new("orders", "https://example.com/soap")?
 
 ### Batching, pagination, and response metadata
 
-For a nested or table field returning an object, set `batch: {element: "Key", key: "id", max_size: 50}` and place the parent marker in the body, such as `body: {Key: "{{id}}"}`. The named body entry contains a single parent marker. Each request repeats the element at that position for up to `max_size` distinct non-null keys. Rusuna maps result objects back by the scalar `key` field, written as its GraphQL name or its unambiguous XML name. A null parent key resolves to null. A missing result key or a failed request produces an error at each affected field.
+For a nested or table field returning an object, set `batch: {element: "Key", key: "id", max_size: 50}` and place the parent marker in the body, such as `body: {Key: "{{id}}"}`. The named body entry contains a single parent marker. Each request repeats the element at that position for up to `max_size` distinct non-null keys. Rusuna maps result objects back by the scalar `key` field, written as its GraphQL name or its unambiguous XML name. A null parent key resolves to null. A key missing from a successful response resolves to null on a nullable field and raises `unexpected-response` on a non-null field. A failed request produces an error at each affected field.
 
 Paginate a query list with `paginate: {cursor: {next: ["Meta", "Next"], element: "After"}}` or `paginate: {offset: {element: "Skip", size: 50}}`. The cursor path starts at the response wrapper, or at the SOAP body for `response_bare: true`. A missing, nil, or empty cursor ends the list. Offset starts at zero and stops when the response contains fewer elements than `size`. Both modes stop before repeating a request or after `max_pages` (default 10, maximum 1000). Filtering and permissions apply after the pages are joined.
 
@@ -1638,9 +1659,9 @@ override individual operations with repeated `--query Name` or `--mutation Name`
 flags. Exact, case-sensitive names take priority over wildcards. Mutation takes
 priority when both flags match with equal specificity.
 
-The importer unfolds a wrapped request into arguments and a wrapped response
-with one element into its result. Bare operations expose the bound SOAP body
-parts. When the binding declares SOAP headers, the generated comment identifies the operations and points to `SoapSource::soap_header`. Configure the required request headers in Rust. The importer lists RPC and MIME operations in the skipped-operation header. XSD types are generated as needed for input and output, with distinct mappings when a type is used under different element namespaces.
+For document/literal bindings, the importer unfolds a wrapped request into arguments and a wrapped response with one element into its result. Bare operations expose the bound SOAP body parts. For rpc/literal and rpc/encoded bindings, the importer uses the `soap:body` namespace and selected message parts. A single response part becomes the result. Multiple response parts become fields of a response object. Encoded XSD restrictions of the SOAP Encoding `Array` type use `wsdl:arrayType` to determine the list item type.
+
+When the binding declares SOAP headers, the generated comment identifies the operations and points to `SoapSource::soap_header`. Configure the required request headers in Rust. The skipped-operation header records MIME bindings and any operation whose types cannot be mapped, with the reason. XSD types are generated as needed for input and output, with distinct mappings when a type is used under different element namespaces.
 
 ## Schema and selection values
 

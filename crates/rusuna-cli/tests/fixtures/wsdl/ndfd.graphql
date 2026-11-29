@@ -1,15 +1,127 @@
 # SOAP 1.1 port ndfdXMLPort: http://localhost/xml/SOAP_server/ndfdXMLserver.php
-# Skipped NDFDgen: RPC style is unsupported
-# Skipped NDFDgenLatLonList: RPC style is unsupported
-# Skipped LatLonListSubgrid: RPC style is unsupported
-# Skipped LatLonListLine: RPC style is unsupported
-# Skipped LatLonListZipCode: RPC style is unsupported
-# Skipped LatLonListCityNames: RPC style is unsupported
-# Skipped LatLonListSquare: RPC style is unsupported
-# Skipped CornerPoints: RPC style is unsupported
-# Skipped GmlLatLonList: RPC style is unsupported
-# Skipped GmlTimeSeries: RPC style is unsupported
-# Skipped NDFDgenByDay: RPC style is unsupported
-# Skipped NDFDgenByDayLatLonList: RPC style is unsupported
 
 type Query
+
+type Mutation {
+  ndf_dgen(latitude: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), longitude: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), product: String! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}productType"), XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), startTime: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}dateTime"), endTime: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}dateTime"), Unit: unitType! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}unitType"), weatherParameters: weatherParametersTypeInput! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}weatherParametersType")): String! @soap(source: "test", operation: "NDFDgen", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#NDFDgen", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["XMLOut"], roles: ["anonymous"])
+  ndf_dgen_lat_lon_list(listLatLon: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), product: String! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}productType"), XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), startTime: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}dateTime"), endTime: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}dateTime"), Unit: unitType! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}unitType"), weatherParameters: weatherParametersTypeInput! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}weatherParametersType")): String! @soap(source: "test", operation: "NDFDgenLatLonList", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#NDFDgenLatLonList", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["XMLOut"], roles: ["anonymous"])
+  lat_lon_list_subgrid(XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), listType: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), lowerLeftLatitude: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), lowerLeftLongitude: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), upperRightLatitude: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), upperRightLongitude: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), resolution: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal")): String! @soap(source: "test", operation: "LatLonListSubgrid", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#LatLonListSubgrid", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["listLatLonOut"], roles: ["anonymous"])
+  lat_lon_list_line(XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), listType: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), endPoint1Lat: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), endPoint1Lon: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), endPoint2Lat: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), endPoint2Lon: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal")): String! @soap(source: "test", operation: "LatLonListLine", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#LatLonListLine", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["listLatLonOut"], roles: ["anonymous"])
+  lat_lon_list_zip_code(zipCodeList: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), listType: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string")): String! @soap(source: "test", operation: "LatLonListZipCode", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#LatLonListZipCode", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["listLatLonOut"], roles: ["anonymous"])
+  lat_lon_list_city_names(displayLevel: String! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}displayLevelType"), XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string")): String! @soap(source: "test", operation: "LatLonListCityNames", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#LatLonListCityNames", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["listCityNamesOut"], roles: ["anonymous"])
+  lat_lon_list_square(XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), listType: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), centerPointLat: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), centerPointLon: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), distanceLat: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), distanceLon: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), resolution: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal")): String! @soap(source: "test", operation: "LatLonListSquare", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#LatLonListSquare", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["listLatLonOut"], roles: ["anonymous"])
+  corner_points(XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), listType: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), sector: sectorType! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}sectorType")): String! @soap(source: "test", operation: "CornerPoints", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#CornerPoints", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["listLatLonOut"], roles: ["anonymous"])
+  gml_lat_lon_list(listLatLon: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), requestedTime: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}dateTime"), featureType: featureTypeType! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}featureTypeType"), weatherParameters: weatherParametersTypeInput! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}weatherParametersType")): String! @soap(source: "test", operation: "GmlLatLonList", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#GmlLatLonList", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["GMLOut"], roles: ["anonymous"])
+  gml_time_series(listLatLon: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), startTime: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}dateTime"), endTime: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}dateTime"), compType: compTypeType! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}compTypeType"), featureType: featureTypeType! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}featureTypeType"), propertyName: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string")): String! @soap(source: "test", operation: "GmlTimeSeries", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#GmlTimeSeries", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["GMLOut"], roles: ["anonymous"])
+  ndf_dgen_by_day(latitude: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), longitude: Float! @xml(type: "{http://www.w3.org/2001/XMLSchema}decimal"), startDate: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}date"), numDays: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}integer"), Unit: unitType! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}unitType"), XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), format: String! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}formatType")): String! @soap(source: "test", operation: "NDFDgenByDay", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#NDFDgenByDay", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["XMLByDayOut"], roles: ["anonymous"])
+  ndf_dgen_by_day_lat_lon_list(listLatLon: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), startDate: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}date"), numDays: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}integer"), Unit: unitType! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}unitType"), XMLformat: String! @xml(type: "{http://www.w3.org/2001/XMLSchema}string"), format: String! @xml(type: "{http://localhost/xml/wsdl/ndfdXML.wsdl}formatType")): String! @soap(source: "test", operation: "NDFDgenByDayLatLonList", namespace: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl", action: "https://digital.weather.gov/xml/wsdl/ndfdXML.wsdl#NDFDgenByDayLatLonList", style: RPC, elements: UNQUALIFIED, encoded: true, result: ["XMLByDayOut"], roles: ["anonymous"])
+}
+
+enum unitType {
+  e
+  m
+}
+
+input weatherParametersTypeInput {
+  maxt: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  mint: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  temp: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  dew: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  pop12: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  qpf: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  sky: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  snow: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  wspd: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  wdir: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  wx: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  waveh: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  icons: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  rh: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  appt: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  incw34: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  incw50: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  incw64: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  cumw34: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  cumw50: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  cumw64: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  critfireo: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  dryfireo: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  conhazo: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  ptornado: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  phail: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  ptstmwinds: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  pxtornado: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  pxhail: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  pxtstmwinds: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  ptotsvrtstm: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  pxtotsvrtstm: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tmpabv14d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tmpblw14d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tmpabv30d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tmpblw30d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tmpabv90d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tmpblw90d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  prcpabv14d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  prcpblw14d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  prcpabv30d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  prcpblw30d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  prcpabv90d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  prcpblw90d: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  wwa: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  wgust: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  iceaccum: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  maxrh: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  minrh: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  evp24: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  evpdep24: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  evp168: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tcsurge: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tcrain: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tcwind: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  tctornado: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  ppi: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  probtsrwe24: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  snowlvl: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  snow24e10: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  snow24e90: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  snow48e10: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  snow48e90: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  snow72e10: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  snow72e90: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  wbgt: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  snowratio: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  ceil: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  vis: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  llwsdist: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  llwswindspd: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  llwswinddir: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+  heatrisk: Boolean! @xml(type: "{http://www.w3.org/2001/XMLSchema}boolean")
+}
+
+enum sectorType {
+  conus
+  nhemi
+  alaska
+  guam
+  hawaii
+  puertori
+  npacocn
+}
+
+enum featureTypeType {
+  Forecast_Gml2Point
+  Forecast_Gml2AllWx
+  Forecast_GmlsfPoint
+  Forecast_GmlObs
+  NdfdMultiPointCoverage
+  Ndfd_KmlPoint
+}
+
+enum compTypeType {
+  IsEqual
+  Between
+  GreaterThan
+  GreaterThanEqualTo
+  LessThan
+  LessThanEqualTo
+}

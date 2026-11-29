@@ -149,7 +149,11 @@ impl Execution<'_> {
                 };
                 match values.get(&key) {
                     Some(value) => Ok(Some(value.clone())),
-                    None if self.field.not_found_null => Ok(None),
+                    None if self.field.not_found_null
+                        || (soap.is_some() && self.field.output.nullable) =>
+                    {
+                        Ok(None)
+                    }
                     None => Err(unexpected()),
                 }
             })

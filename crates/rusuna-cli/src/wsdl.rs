@@ -13,6 +13,8 @@ use xsd::{Kind, Member, SchemaDoc, Schemas};
 
 const WSDL: &str = "http://schemas.xmlsoap.org/wsdl/";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema";
+const SOAP11_ENC: &str = "http://schemas.xmlsoap.org/soap/encoding/";
+const SOAP12_ENC: &str = "http://www.w3.org/2003/05/soap-encoding";
 const MIME: &str = "http://schemas.xmlsoap.org/wsdl/mime/";
 
 pub fn import_wsdl(
@@ -286,6 +288,8 @@ struct Operation<'a> {
     name: &'a str,
     namespace: String,
     action: &'a str,
+    rpc: bool,
+    encoded: bool,
     input: Message<'a>,
     output: Message<'a>,
 }
@@ -294,6 +298,15 @@ struct Operation<'a> {
 struct Message<'a> {
     parts: Vec<Member<'a>>,
     bare: bool,
+    encoded: Option<bool>,
+    namespace: Option<&'a str>,
+}
+
+struct MessageBinding<'a> {
+    operation: &'a Node,
+    declaration: &'a Node,
+    version: Version,
+    rpc: bool,
 }
 
 impl<'a> Wsdl<'a> {
@@ -381,9 +394,11 @@ impl<'a> Wsdl<'a> {
             .ok_or("missing SOAP binding")?;
         let op = operation.child(soap, "operation");
         let style = op.and_then(|op| op.attr("style")).or(binding.attr("style"));
-        if style.is_some_and(|style| style != "document") {
-            return Err("RPC style is unsupported".into());
-        }
+        let rpc = match style.unwrap_or("document") {
+            "document" => false,
+            "rpc" => true,
+            _ => return Err("unsupported SOAP binding style".into()),
+        };
         if binding
             .attr("transport")
             .is_some_and(|uri| uri != "http://schemas.xmlsoap.org/soap/http")
@@ -398,19 +413,27 @@ impl<'a> Wsdl<'a> {
         if declarations.next().is_some() {
             return Err("overloaded WSDL operation".into());
         }
-        let input = self.message(operation, declaration, soap, "input", name, schemas)?;
-        let output = self.message(
+        let message = MessageBinding {
             operation,
             declaration,
-            soap,
-            "output",
-            &format!("{name}Response"),
-            schemas,
-        )?;
+            version: port.version,
+            rpc,
+        };
+        let input = self.message(&message, "input", name, schemas)?;
+        let output = self.message(&message, "output", &format!("{name}Response"), schemas)?;
 
+        if input
+            .encoded
+            .zip(output.encoded)
+            .is_some_and(|(input, output)| input != output)
+        {
+            return Err("mixed literal and encoded SOAP bodies are unsupported".into());
+        }
         Ok(Operation {
             name,
-            namespace: port.namespace.clone(),
+            namespace: input.namespace.unwrap_or(&port.namespace).to_owned(),
+            rpc,
+            encoded: input.encoded.or(output.encoded).unwrap_or(false),
             action: op.and_then(|op| op.attr("soapAction")).unwrap_or(""),
             input,
             output,
@@ -419,17 +442,17 @@ impl<'a> Wsdl<'a> {
 
     fn message(
         &self,
-        operation: &Node,
-        declaration: &Node,
-        soap: &str,
+        binding: &MessageBinding<'a>,
         direction: &str,
         wrapper: &str,
         schemas: &Schemas<'a>,
     ) -> Result<Message<'a>, String> {
-        let Some(message) = declaration.child(WSDL, direction) else {
+        let soap = binding.version.namespace();
+        let Some(message) = binding.declaration.child(WSDL, direction) else {
             return Ok(Message::default());
         };
-        let wire = operation
+        let wire = binding
+            .operation
             .child(WSDL, direction)
             .ok_or("missing SOAP message binding")?;
         if wire.children.iter().any(|node| node.name.namespace == MIME) {
@@ -438,8 +461,24 @@ impl<'a> Wsdl<'a> {
         let body = wire
             .child(soap, "body")
             .ok_or("missing SOAP body binding")?;
-        if body.attr("use").is_some_and(|mode| mode != "literal") {
-            return Err("encoded SOAP body is unsupported".into());
+        let encoded = match body.attr("use").unwrap_or("literal") {
+            "literal" => false,
+            "encoded" if binding.rpc => true,
+            "encoded" => return Err("encoded SOAP body requires RPC style".into()),
+            _ => return Err("unsupported SOAP body use".into()),
+        };
+        let encoding = match binding.version {
+            Version::V1_1 => SOAP11_ENC,
+            Version::V1_2 => SOAP12_ENC,
+        };
+        if encoded
+            && body.attr("encodingStyle").is_some_and(|styles| {
+                !styles
+                    .split_ascii_whitespace()
+                    .any(|style| style == encoding)
+            })
+        {
+            return Err("unsupported SOAP encodingStyle".into());
         }
         let message_name = message.qname("message", "")?;
         let headers = wire
@@ -473,6 +512,13 @@ impl<'a> Wsdl<'a> {
                 .iter()
                 .find(|(part, _)| *part == name)
                 .ok_or_else(|| format!("unknown body part {name:?}"))?;
+            if binding.rpc {
+                if part.attr("type").is_none() || part.attr("element").is_some() {
+                    return Err(format!("RPC part {name:?} requires a type"));
+                }
+                parts.push(schemas.rpc_part(name, part.qname("type", "")?)?);
+                continue;
+            }
             if part.attr("element").is_none() {
                 return Err(format!(
                     "document/literal part {name:?} requires an element"
@@ -483,6 +529,15 @@ impl<'a> Wsdl<'a> {
         let bare = !headers.is_empty()
             || !matches!(parts.as_slice(), [part] if part.name.local == wrapper
                 && part.kind == Kind::Element && !part.nillable);
-        Ok(Message { parts, bare })
+        Ok(Message {
+            parts,
+            bare: !binding.rpc && bare,
+            encoded: Some(encoded),
+            namespace: if binding.rpc {
+                body.attr("namespace")
+            } else {
+                None
+            },
+        })
     }
 }

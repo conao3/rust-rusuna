@@ -4,6 +4,7 @@ use std::fmt;
 use std::time::Duration;
 
 mod header;
+mod mtom;
 mod request;
 mod xml;
 
@@ -35,6 +36,13 @@ pub enum SoapVersion {
 }
 
 impl SoapVersion {
+    fn encoding(self) -> (&'static str, &'static str) {
+        match self {
+            Self::V1_1 => ("soapenc", "http://schemas.xmlsoap.org/soap/encoding/"),
+            Self::V1_2 => ("enc", "http://www.w3.org/2003/05/soap-encoding"),
+        }
+    }
+
     fn namespace(self) -> &'static str {
         match self {
             Self::V1_1 => "http://schemas.xmlsoap.org/soap/envelope/",
@@ -236,7 +244,7 @@ impl SoapSource {
             headers,
             addressing,
             security: self.security.clone(),
-            body: request::body(field, catalog, argument, render, replacement)?,
+            body: request::body(field, self.version, catalog, argument, render, replacement)?,
         })
     }
 
@@ -250,6 +258,7 @@ impl SoapSource {
             self.ignore_namespaces,
             self.transport.exposes_error_body(),
             self.security.password(),
+            self.transport.limits.max_body_bytes,
         )
     }
 }

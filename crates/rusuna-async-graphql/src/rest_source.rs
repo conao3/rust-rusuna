@@ -46,7 +46,7 @@ pub struct RestSource {
     fixed_headers: HeaderMap,
     session_headers: BTreeMap<String, (HeaderName, Template)>,
     forward: Vec<HeaderName>,
-    limits: Limits,
+    pub(super) limits: Limits,
     permits: Arc<Semaphore>,
     retry: (usize, Duration),
     max_retry_delay: Duration,
@@ -331,16 +331,21 @@ impl RestSource {
                 .request(method.clone(), uri, headers, body, self.limits)
                 .await;
             drop(permit);
-            let envelope = if soap {
-                response
-                    .as_ref()
-                    .ok()
-                    .and_then(|response| Envelope::parse(&response.body, &response.headers))
+            let mut envelope = if soap {
+                response.as_ref().ok().map(|response| {
+                    Envelope::parse(
+                        &response.body,
+                        &response.headers,
+                        self.limits.max_body_bytes,
+                    )
+                })
             } else {
                 None
             };
-            if envelope.as_ref().is_some_and(Envelope::is_fault) {
-                return Upstream::Soap(envelope.unwrap(), Arc::new(response.unwrap().headers));
+            if let Some(Ok(fault)) =
+                envelope.take_if(|result| result.as_ref().is_ok_and(Envelope::is_fault))
+            {
+                return Upstream::Soap(fault, Arc::new(response.unwrap().headers));
             }
             let retryable = match &response {
                 Ok(response) => matches!(response.status.as_u16(), 429 | 502 | 503 | 504),
@@ -384,10 +389,11 @@ impl RestSource {
                         body
                     },
                 },
-                Ok(response) if soap && response.body.is_empty() => Upstream::Empty,
-                Ok(response) if soap => envelope
-                    .map(|envelope| Upstream::Soap(envelope, Arc::new(response.headers)))
-                    .unwrap_or(Upstream::Failed("unexpected-response")),
+                Ok(response) if soap => match envelope.unwrap() {
+                    Ok(envelope) => Upstream::Soap(envelope, Arc::new(response.headers)),
+                    Err("empty") => Upstream::Empty,
+                    Err(reason) => Upstream::Failed(reason),
+                },
                 Ok(response)
                     if response.status == StatusCode::NO_CONTENT || response.body.is_empty() =>
                 {
