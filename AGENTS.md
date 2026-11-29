@@ -25,7 +25,7 @@ Release; don't push release tags by hand.
 - `src/graphql.rs` and `src/graphql/`: SDL loading, deterministic expansion, typed GraphQL
   parsing with async-graphql-parser 7 and conversion to `Selection`.
 - `crates/rusuna-cli/`: the clap CLI `rusuna` (not published): `schema expand-sdl`,
-  `schema import-openapi`, `query compile-sql` and `events generate-migration`.
+  `schema import-openapi`, `schema import-wsdl`, `query compile-sql` and `events generate-migration`.
 - `crates/rusuna-sqlx/`: `fetch` and `execute` with sqlx 0.9. Parameters are encoded
   for the types PostgreSQL infers when sqlx prepares the statement. `src/subscription.rs`
   holds `Multiplexed`, the statement that runs one compiled statement for many parameter
@@ -35,7 +35,12 @@ Release; don't push release tags by hand.
   fields and the transaction extension. `src/remote.rs` holds `RemoteSchema`: the SDL or
   introspection import, the type and root field prefixes, the role list and the resolver
   that forwards a remote root field, rendered with the same `Document` as rusuna root
-  fields from its own `Catalog` of argument types and child types.
+  fields from its own `Catalog` of argument types and child types. `src/rest_source.rs` and
+  `src/rest_source/` hold `RestSource` and the runtime that REST and SOAP fields share
+  (filters, permissions, relationships, batches, pagination and subscriptions).
+  `src/soap_source.rs` and `src/soap_source/` hold `SoapSource`: the request XML, headers,
+  MTOM responses and the projection of XML into JSON by the SDL output types.
+  `src/graphql/rest.rs` and `src/graphql/soap.rs` of the root crate read the directives.
 - `crates/rusuna-axum/`: the axum 0.8 routes `graphql` (`POST`) and `graphql_ws`
   (WebSocket, `graphql-transport-ws`), `src/rest.rs` with `rest`, the REST endpoints
   (validated per role in introspection-only mode when they are built), and the example

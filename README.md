@@ -58,6 +58,8 @@ documents to SQL. `rusuna-events` runs event triggers and cron triggers beside i
 | Subscriptions over WebSocket, polled with one statement per group of subscriptions | available |
 | REST endpoints from named GraphQL documents | available |
 | Remote schemas: root fields of other GraphQL servers on the same endpoint | available |
+| [REST data sources](#rest-data-sources): existing HTTP APIs as GraphQL fields, with an OpenAPI importer | available |
+| [SOAP data sources](#soap-data-sources): SOAP 1.1 and 1.2 services as GraphQL fields, with a WSDL importer | available |
 | Event triggers, cron triggers and scheduled events, delivered to Rust handlers and webhooks | available |
 
 The workspace has these crates:
@@ -66,10 +68,10 @@ The workspace has these crates:
 |---|---|
 | `rusuna` | The compiler: SDL, GraphQL text and Lean core. No I/O. |
 | `rusuna-sqlx` | Runs compiled statements on PostgreSQL with sqlx 0.9 and returns the `data` JSON; polls subscriptions. |
-| `rusuna-async-graphql` | Builds an async-graphql 7 dynamic schema for one role, beside hand-written fields and remote schemas. |
+| `rusuna-async-graphql` | Builds an async-graphql 7 dynamic schema for one role, beside hand-written fields, remote schemas and REST and SOAP data sources. |
 | `rusuna-axum` | axum 0.8 routes (`POST`, WebSocket and REST endpoints) that pick the role's schema and execute the request. |
 | `rusuna-events` | Records row changes with PostgreSQL triggers and delivers them, cron occurrences and scheduled events to Rust handlers and webhooks. |
-| `rusuna-http-client` | The hyper 1 and rustls HTTP client of webhooks and remote schemas. |
+| `rusuna-http-client` | The hyper 1 and rustls HTTP client of webhooks, remote schemas and REST and SOAP data sources. |
 | `rusuna-cli` | The `rusuna` command (not published). |
 
 ## Install
