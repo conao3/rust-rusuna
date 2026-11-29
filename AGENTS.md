@@ -13,7 +13,7 @@ commit the workflow and `actions.lock` together.
 
 Release with `gh workflow run release.yml --ref master -f version_bump=patch` (`minor` when
 the public types gain fields or variants). The workflow bumps the version, verifies the crates, pushes the
-version commit and the `v<version>` tag, publishes the 6 crates, and creates the GitHub
+version commit and the `v<version>` tag, publishes both crates, and creates the GitHub
 Release; don't push release tags by hand.
 
 ## Layout
@@ -26,37 +26,39 @@ Release; don't push release tags by hand.
   parsing with async-graphql-parser 7 and conversion to `Selection`.
 - `crates/rusuna-cli/`: the clap CLI `rusuna` (not published): `schema expand-sdl`,
   `schema import-openapi`, `schema import-wsdl`, `query compile-sql` and `events generate-migration`.
-- `crates/rusuna-sqlx/`: `fetch` and `execute` with sqlx 0.9. Parameters are encoded
-  for the types PostgreSQL infers when sqlx prepares the statement. `src/subscription.rs`
+- `crates/rusuna-server/`: published server library. The default features are `postgres`
+  and `axum`. `axum` enables `graphql`, and `events` enables `postgres`. Run
+  `make check-server-features` to check the feature combinations.
+- `crates/rusuna-server/src/postgres/`: `fetch` and `execute` with sqlx 0.9. Parameters are encoded
+  for the types PostgreSQL infers when sqlx prepares the statement. `postgres/subscription.rs`
   holds `Multiplexed`, the statement that runs one compiled statement for many parameter
   lists, and `Subscriptions`, the poller that groups subscriptions by role and SQL text.
-- `crates/rusuna-async-graphql/`: `Builder` and `Parts`, the async-graphql 7 dynamic
+- `crates/rusuna-server/src/graphql/`: `Builder` and `Parts`, the async-graphql 7 dynamic
   schema of one role, the root resolvers (query, mutation and subscription), hand-written
-  fields and the transaction extension. `src/remote.rs` holds `RemoteSchema`: the SDL or
+  fields and the transaction extension. `graphql/remote.rs` holds `RemoteSchema`: the SDL or
   introspection import, the type and root field prefixes, the role list and the resolver
   that forwards a remote root field, rendered with the same `Document` as rusuna root
-  fields from its own `Catalog` of argument types and child types. `src/rest_source.rs` and
-  `src/rest_source/` hold `RestSource` and the runtime that REST and SOAP fields share
+  fields from its own `Catalog` of argument types and child types. `graphql/rest_source.rs` and
+  `graphql/rest_source/` hold `RestSource` and the runtime that REST and SOAP fields share
   (filters, permissions, relationships, batches, pagination and subscriptions).
-  `src/soap_source.rs` and `src/soap_source/` hold `SoapSource`: the request XML, headers,
+  `graphql/soap_source.rs` and `graphql/soap_source/` hold `SoapSource`: the request XML, headers,
   MTOM responses and the projection of XML into JSON by the SDL output types.
   `src/graphql/rest.rs` and `src/graphql/soap.rs` of the root crate read the directives.
-- `crates/rusuna-axum/`: the axum 0.8 routes `graphql` (`POST`) and `graphql_ws`
-  (WebSocket, `graphql-transport-ws`), `src/rest.rs` with `rest`, the REST endpoints
+- `crates/rusuna-server/src/routes/`: the axum 0.8 routes `graphql` (`POST`) and `graphql_ws`
+  (WebSocket, `graphql-transport-ws`), `routes/rest.rs` with `rest`, the REST endpoints
   (validated per role in introspection-only mode when they are built), and the example
   `blog`, which also serves a REST endpoint and runs an event worker.
-- `crates/rusuna-events/`: event triggers, cron triggers and scheduled events, all in
-  Rust; the Lean core is not involved. `src/migration.rs` generates the idempotent
+- `crates/rusuna-server/src/events/`: event triggers, cron triggers and scheduled events, all in
+  Rust; the Lean core is not involved. `events/migration.rs` generates the idempotent
   migration (tables `rusuna.event_log` and `rusuna.event_invocation`, the function
   `rusuna.capture_event()` and one `rusuna_event_<name>` trigger per declaration),
-  `src/worker.rs` holds `Events` and `Worker` (claims with `FOR UPDATE SKIP LOCKED`, a
+  `events/worker.rs` holds `Events` and `Worker` (claims with `FOR UPDATE SKIP LOCKED`, a
   lease, results fenced by `tries`, `LISTEN rusuna_events` beside polling),
-  `src/cron.rs` the five-field cron triggers (croner 4) and `src/webhook.rs` the webhooks,
-  sent with `rusuna-http-client`. Every worker query takes the time from the injected
-  `Clock`.
-- `crates/rusuna-http-client/`: `Client::post_json`, hyper 1 with rustls on ring and the
-  webpki roots, shared by the webhooks and remote schemas so neither crate depends on the
-  other.
+  `events/cron.rs` the five-field cron triggers (croner 5) and `events/webhook.rs` the
+  webhooks. Every worker query takes the time from the injected `Clock`.
+- `crates/rusuna-server/src/http_client.rs` (private): `Client::post_json`, hyper 1 with
+  rustls on ring and the webpki roots, shared by event webhooks, remote schemas, and REST
+  and SOAP data sources.
 - `crates/rusuna-http-tests/`: unpublished; HTTP tests against the Hasura fixtures and
   the introspection comparison. Each test creates its own database.
 - Workspace dependencies and package metadata are in the root `Cargo.toml`
@@ -84,15 +86,15 @@ Lean owns everything between a schema with a selection and the SQL text with its
 parameters: resolving field names against the schema, validating the selection, the query
 plan, the SQL tokens, quoting identifiers and numbering placeholders. Rust calls the
 generated `run` and converts its arguments and result. Do not reimplement these in Rust.
-The multiplexed subscription statement in `rusuna-sqlx` replaces the placeholders of a
+The multiplexed subscription statement in `rusuna_server::postgres` replaces the placeholders of a
 compiled statement; it reads the numbering Lean produces and fails unless the placeholders
 outside quoted text are `$1` to `$n` in order.
 
 Rust owns the public types, the depth check that bounds the recursion of the conversion,
 and everything with I/O: tests, the database client and the benchmark. Rust also parses SDL and GraphQL, expands fragments and variables, and checks values
-against the generated GraphQL type graph. The `rusuna` crate performs no I/O; the other
-crates execute statements, build the async-graphql schema, serve HTTP and deliver events. SQL column
-types remain the caller's database schema.
+against the generated GraphQL type graph. The `rusuna` crate performs no I/O.
+`rusuna-server` executes statements, builds the async-graphql schema, serves HTTP and
+delivers events. SQL column types remain the caller's database schema.
 
 The async-graphql resolvers hand a root field to the core as GraphQL text: the alias, the
 selection from `Context::field()`, and every argument as a variable declared with the
@@ -464,19 +466,19 @@ are also tested in autocommit mode without a caller rollback.
   `tokio-tungstenite`, waits on the counters of `Subscriptions::stats()` instead of on
   time, and compares them with the `calls` of `pg_stat_statements` in the test database.
   It also runs the multiplexed statement of every admin and permission fixture.
-- `crates/rusuna-sqlx/tests/` binds each supported parameter type, runs the multiplexed
+- `crates/rusuna-server/tests/types.rs` binds each supported parameter type, runs the multiplexed
   statement for each type and checks mutation transactions on a table of its own. The
-  unit tests of `src/subscription.rs` check the placeholder rewrite, including names that
+  unit tests of `postgres/subscription.rs` check the placeholder rewrite, including names that
   contain `$1`.
 - `RUSUNA_POSTGRES` is a required input of the database tests and the benchmark;
   `tools/with-postgres.sh` sets it and `DATABASE_URL`, which the example reads.
-- `crates/rusuna-events/tests/events.rs` creates a database per test. Tests that depend
+- `crates/rusuna-server/tests/events.rs` creates a database per test. Tests that depend
   on time inject a `Clock` and wait on `Worker::monitor()` poll counters instead of
   sleeping; the retry test asserts only a lower bound on the interval. A webhook test
   serves axum on `127.0.0.1:0`. `crates/rusuna-cli/tests/fixtures/events.sql` is the
   expected migration of `events.json`; rewrite it with `RUSUNA_UPDATE_EXPECTED=1`.
-- `cargo package --workspace --exclude rusuna-cli --exclude rusuna-http-tests` packages
-  the published crates. A build of the `rusuna` package needs only `.leanfran/cache/`.
+- `cargo publish --workspace --locked --dry-run` packages and verifies both published
+  crates. A build of the `rusuna` package needs only `.leanfran/cache/`.
 
 ## Speed
 

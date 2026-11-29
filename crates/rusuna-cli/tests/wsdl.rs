@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use rusuna_async_graphql::{Builder, SoapSource};
+use rusuna_server::graphql::{Builder, SoapSource};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -195,10 +195,10 @@ async fn generated_countryinfo_sdl_runs_wrapped_operations() {
         let namespace = "http://www.oorsprong.org/websamples.countryinfo";
         if body.contains("ListOfContinentsByName") {
             assert_eq!(body, format!(r#"<soap:Envelope xmlns:soap="{SOAP}"><soap:Body><m:ListOfContinentsByName xmlns:m="{namespace}"></m:ListOfContinentsByName></soap:Body></soap:Envelope>"#));
-            xml(include_str!("../../rusuna-axum/tests/fixtures/countryinfo/continents.xml"))
+            xml(include_str!("../../rusuna-server/tests/fixtures/countryinfo/continents.xml"))
         } else {
             assert_eq!(body, format!(r#"<soap:Envelope xmlns:soap="{SOAP}"><soap:Body><m:FullCountryInfo xmlns:m="{namespace}"><m:sCountryISOCode>JP</m:sCountryISOCode></m:FullCountryInfo></soap:Body></soap:Envelope>"#));
-            xml(include_str!("../../rusuna-axum/tests/fixtures/countryinfo/japan.xml"))
+            xml(include_str!("../../rusuna-server/tests/fixtures/countryinfo/japan.xml"))
         }
     }).await;
     let data = execute(&schema, r#"{

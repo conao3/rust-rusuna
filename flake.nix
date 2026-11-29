@@ -1,5 +1,5 @@
 {
-  description = "rusuna: a Hasura-style GraphQL engine as a Rust library";
+  description = "rusuna: a GraphQL-to-SQL compiler and server library";
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";

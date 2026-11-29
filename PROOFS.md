@@ -2,7 +2,9 @@
 
 These statements are copied from the `model` block in `src/compiler.rs`. Definitions
 and proof terms there are authoritative. The properties apply to all Lean schemas,
-sessions and selections; a successful resolution is required where stated.
+sessions and selections. A successful resolution is required where stated. The scope is
+the compiler in `rusuna`. PostgreSQL execution and subscription polling in
+`rusuna_server::postgres` are covered by Rust tests.
 
 ## Independent properties
 

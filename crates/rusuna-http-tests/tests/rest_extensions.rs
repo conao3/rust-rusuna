@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use rusuna::Session;
-use rusuna_async_graphql::{Builder, RestSource};
+use rusuna_server::graphql::{Builder, RestSource};
 use serde_json::{Value as Json, json};
 use sqlx::PgPool;
 use std::{

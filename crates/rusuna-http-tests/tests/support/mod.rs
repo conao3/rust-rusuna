@@ -62,7 +62,7 @@ pub async fn database(name: &str, scripts: &[&str]) -> PgPool {
     pool
 }
 
-fn viewer(parts: &rusuna_async_graphql::Parts, role: &str, mount: Option<&str>) -> Object {
+fn viewer(parts: &rusuna_server::graphql::Parts, role: &str, mount: Option<&str>) -> Object {
     let role = role.to_string();
     let mut viewer = Object::new("Viewer").field(Field::new(
         "role",
@@ -89,7 +89,7 @@ pub fn schemas(
         .into_iter()
         .chain(["visitor".to_string()])
         .map(|role| {
-            let mut builder = rusuna_async_graphql::Builder::new(schema.clone(), &role);
+            let mut builder = rusuna_server::graphql::Builder::new(schema.clone(), &role);
             if mount.is_some() {
                 builder = builder.field(
                     "article",
@@ -98,7 +98,7 @@ pub fn schemas(
                     &["title"],
                     |ctx| {
                         FieldFuture::new(async move {
-                            let title = rusuna_async_graphql::parent_column(&ctx, "title")?;
+                            let title = rusuna_server::graphql::parent_column(&ctx, "title")?;
                             let words = title
                                 .as_str()
                                 .unwrap_or_default()
@@ -128,7 +128,7 @@ pub fn schemas(
 pub async fn serve(schemas: HashMap<String, async_graphql::dynamic::Schema>) -> SocketAddr {
     let app = axum::Router::new().route(
         "/graphql",
-        rusuna_axum::graphql(schemas, |parts: &axum::http::request::Parts| {
+        rusuna_server::routes::graphql(schemas, |parts: &axum::http::request::Parts| {
             let header = |name: &str| {
                 parts
                     .headers

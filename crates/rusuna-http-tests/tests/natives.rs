@@ -1,6 +1,6 @@
 mod support;
 
-use rusuna_axum::{Endpoint, RestMethod};
+use rusuna_server::routes::{Endpoint, RestMethod};
 use serde_json::{Value as Json, json};
 use support::*;
 use tokio::net::TcpListener;
@@ -74,7 +74,7 @@ async fn every_scalar_argument_and_null_reach_the_statement() {
 async fn statement_roots_are_rest_endpoints() {
     let pool = database("http_natives_rest", &["schema.sql", "seed.sql"]).await;
     let schemas = schemas(&fixture("natives.graphql"), &pool, None);
-    let app = rusuna_axum::rest(
+    let app = rusuna_server::routes::rest(
         schemas,
         vec![Endpoint::new(
             "search",

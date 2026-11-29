@@ -11,7 +11,7 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt, poll};
 use rusuna::{Session, Value};
-use rusuna_async_graphql::{Builder, ClientHeaders, RemoteSchema, RestSource};
+use rusuna_server::graphql::{Builder, ClientHeaders, RemoteSchema, RestSource};
 use serde_json::{Value as Json, json};
 use std::{
     collections::BTreeMap,

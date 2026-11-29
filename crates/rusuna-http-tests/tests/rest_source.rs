@@ -6,8 +6,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json as AxumJson, Router};
-use rusuna_async_graphql::{Builder, RestSource};
-use rusuna_axum::{Endpoint, RestMethod};
+use rusuna_server::graphql::{Builder, RestSource};
+use rusuna_server::routes::{Endpoint, RestMethod};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -549,7 +549,7 @@ async fn rest_response_type_errors_follow_graphql_paths_and_nullability() {
 async fn rest_endpoints_run_rest_sources_and_map_errors_to_bad_gateway() {
     let (base, observed) = server().await;
     let schema = role_schema(API, "admin", &api_sources(&base).await);
-    let app = rusuna_axum::rest(
+    let app = rusuna_server::routes::rest(
         HashMap::from([("admin".into(), schema)]),
         [
             Endpoint::new("value", "/value", [RestMethod::Get], "{ scalar }"),
@@ -598,7 +598,7 @@ async fn the_role_schema_excludes_hidden_rests_and_subscriptions() {
     let schema = Arc::new(rusuna::Schema::from_sdl(API).unwrap());
     assert!(matches!(
         Builder::new(schema, "user").build(),
-        Err(rusuna_async_graphql::Error::Rest { .. })
+        Err(rusuna_server::graphql::Error::Rest { .. })
     ));
 }
 

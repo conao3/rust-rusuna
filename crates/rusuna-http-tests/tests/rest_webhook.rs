@@ -3,8 +3,8 @@
 mod support;
 
 use axum::{Json as Response, Router, http::HeaderMap, routing::post};
-use rusuna_async_graphql::RestSource;
-use rusuna_events::{Events, Retry, WorkerOptions};
+use rusuna_server::events::{Events, Retry, WorkerOptions};
+use rusuna_server::graphql::RestSource;
 use serde_json::{Value as Json, json};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
@@ -40,7 +40,7 @@ async fn delivers_events_to_the_source_path_with_only_fixed_headers() {
     );
     let pool = support::database("rest_source_webhook", &[]).await;
     events.migrate(&pool).await.unwrap();
-    let id = rusuna_events::schedule(
+    let id = rusuna_server::events::schedule(
         &pool,
         "example",
         "2000-01-01T00:00:00Z".parse().unwrap(),

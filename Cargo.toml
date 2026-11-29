@@ -2,22 +2,14 @@
 members = [
     ".",
     "crates/rusuna-cli",
-    "crates/rusuna-http-client",
-    "crates/rusuna-sqlx",
-    "crates/rusuna-events",
-    "crates/rusuna-async-graphql",
-    "crates/rusuna-axum",
     "crates/rusuna-http-tests",
+    "crates/rusuna-server",
 ]
 default-members = [
     ".",
     "crates/rusuna-cli",
-    "crates/rusuna-http-client",
-    "crates/rusuna-sqlx",
-    "crates/rusuna-events",
-    "crates/rusuna-async-graphql",
-    "crates/rusuna-axum",
     "crates/rusuna-http-tests",
+    "crates/rusuna-server",
 ]
 exclude = ["bench"]
 
@@ -31,11 +23,7 @@ readme = "README.md"
 
 [workspace.dependencies]
 rusuna = { path = ".", version = "0.5.0" }
-rusuna-http-client = { path = "crates/rusuna-http-client", version = "0.5.0" }
-rusuna-sqlx = { path = "crates/rusuna-sqlx", version = "0.5.0" }
-rusuna-events = { path = "crates/rusuna-events", version = "0.5.0" }
-rusuna-async-graphql = { path = "crates/rusuna-async-graphql", version = "0.5.0", default-features = false }
-rusuna-axum = { path = "crates/rusuna-axum", version = "0.5.0" }
+rusuna-server = { path = "crates/rusuna-server", version = "0.5.0", default-features = false }
 async-graphql = { version = "7.2.1", default-features = false, features = ["dynamic-schema"] }
 async-graphql-axum = "7.2.1"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }

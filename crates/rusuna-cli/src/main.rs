@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use rusuna::{Schema, Session, Value};
-use rusuna_events::EventTrigger;
+use rusuna_server::events::EventTrigger;
 use serde_json::{Value as Json, json};
 use std::fmt;
 use std::io::{self, Write};
@@ -143,7 +143,7 @@ fn triggers(value: &str) -> Result<Triggers, String> {
 #[derive(Debug)]
 enum Error {
     Schema(rusuna::Error),
-    Events(rusuna_events::Error),
+    Events(rusuna_server::events::Error),
     OpenApi(String),
     Wsdl(String),
 }
@@ -164,8 +164,8 @@ impl From<rusuna::Error> for Error {
     }
 }
 
-impl From<rusuna_events::Error> for Error {
-    fn from(error: rusuna_events::Error) -> Self {
+impl From<rusuna_server::events::Error> for Error {
+    fn from(error: rusuna_server::events::Error) -> Self {
         Error::Events(error)
     }
 }
@@ -232,7 +232,7 @@ fn execute(command: Command) -> Result<Json, Error> {
         }
         Command::Events {
             command: EventsCommand::GenerateMigration { triggers },
-        } => Ok(json!({"Sql": rusuna_events::migration(&triggers.0)?})),
+        } => Ok(json!({"Sql": rusuna_server::events::migration(&triggers.0)?})),
     }
 }
 

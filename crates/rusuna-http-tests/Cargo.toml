@@ -7,7 +7,7 @@ repository.workspace = true
 publish = false
 
 [features]
-events = ["rusuna-axum/events"]
+events = ["rusuna-server/events"]
 
 [dev-dependencies]
 async-graphql = { workspace = true }
@@ -19,11 +19,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 httpdate = "1.0"
 roxmltree = "0.21"
 rusuna = { workspace = true }
-rusuna-async-graphql = { workspace = true, default-features = true }
-rusuna-events = { workspace = true }
-rusuna-axum = { workspace = true }
 rusuna-cli = { path = "../rusuna-cli" }
-rusuna-sqlx = { workspace = true }
+rusuna-server = { workspace = true, features = ["axum", "postgres"] }
 serde_json = { workspace = true }
 sha1 = "0.11"
 sqlx = { workspace = true }

@@ -6,7 +6,7 @@ use async_graphql::dynamic::{
     Schema, TypeRef,
 };
 use axum::http::HeaderMap;
-use rusuna_async_graphql::{Builder, RemoteSchema, RestSource};
+use rusuna_server::graphql::{Builder, RemoteSchema, RestSource};
 use serde_json::{Value as Json, json};
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap};
@@ -251,13 +251,13 @@ async fn listen(app: axum::Router) -> SocketAddr {
 fn role_schemas(
     pool: &sqlx::PgPool,
     remotes: &[RemoteSchema],
-) -> Result<HashMap<String, Schema>, rusuna_async_graphql::Error> {
+) -> Result<HashMap<String, Schema>, rusuna_server::graphql::Error> {
     let schema = Arc::new(rusuna::Schema::from_sdl(&fixture("permissions.graphql")).unwrap());
     schema
         .roles()
         .into_iter()
         .map(|role| {
-            let mut builder = rusuna_async_graphql::Builder::new(schema.clone(), &role);
+            let mut builder = rusuna_server::graphql::Builder::new(schema.clone(), &role);
             for remote in remotes {
                 builder = builder.remote(remote.clone());
             }
@@ -275,7 +275,7 @@ fn role_schemas(
 async fn serve_rusuna(schemas: HashMap<String, Schema>) -> SocketAddr {
     let app = axum::Router::new().route(
         "/graphql",
-        rusuna_axum::graphql(schemas, |parts: &axum::http::request::Parts| {
+        rusuna_server::routes::graphql(schemas, |parts: &axum::http::request::Parts| {
             let session = session(parts);
             async move { Ok(session) }
         }),
@@ -469,12 +469,12 @@ async fn remote_schemas_forward_headers_and_report_errors() {
         .sdl("type Query { offline: String }");
     let schemas = role_schemas(&pool, &[headed, down]).unwrap();
     let rusuna = serve_rusuna(schemas.clone()).await;
-    let rest = rusuna_axum::rest(
+    let rest = rusuna_server::routes::rest(
         schemas,
-        vec![rusuna_axum::Endpoint::new(
+        vec![rusuna_server::routes::Endpoint::new(
             "offline",
             "/offline",
-            [rusuna_axum::RestMethod::Get],
+            [rusuna_server::routes::RestMethod::Get],
             "{ offline }",
         )],
         |parts: &axum::http::request::Parts| {
@@ -552,7 +552,7 @@ async fn remote_names_collide_or_take_prefixes() {
     let (address, weather, schema) = serve_weather().await;
     let first = remote(address, &schema);
     let collision = |remotes: &[RemoteSchema]| match role_schemas(&pool, remotes) {
-        Err(rusuna_async_graphql::Error::Remote { message, .. }) => message,
+        Err(rusuna_server::graphql::Error::Remote { message, .. }) => message,
         Err(error) => panic!("{error}"),
         Ok(_) => panic!("the schemas were built"),
     };

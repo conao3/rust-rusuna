@@ -1867,56 +1867,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rusuna-async-graphql"
-version = "0.5.0"
-dependencies = [
- "async-graphql",
- "async-graphql-value",
- "async-trait",
- "base64",
- "bytes",
- "chrono",
- "encoding_rs",
- "futures-util",
- "getrandom 0.4.3",
- "httpdate",
- "mime",
- "percent-encoding",
- "quick-xml",
- "roxmltree",
- "rusuna",
- "rusuna-events",
- "rusuna-http-client",
- "rusuna-sqlx",
- "serde_json",
- "sha1 0.11.0",
- "sqlx",
- "tokio",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "rusuna-axum"
-version = "0.5.0"
-dependencies = [
- "async-graphql",
- "async-graphql-axum",
- "axum",
- "form_urlencoded",
- "futures-util",
- "rusuna",
- "rusuna-async-graphql",
- "rusuna-events",
- "rusuna-sqlx",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tower",
-]
-
-[[package]]
 name = "rusuna-cli"
 version = "0.5.0"
 dependencies = [
@@ -1927,39 +1877,9 @@ dependencies = [
  "percent-encoding",
  "quick-xml",
  "rusuna",
- "rusuna-async-graphql",
- "rusuna-events",
+ "rusuna-server",
  "serde_json",
  "serde_norway",
- "tokio",
-]
-
-[[package]]
-name = "rusuna-events"
-version = "0.5.0"
-dependencies = [
- "axum",
- "chrono",
- "croner",
- "rusuna",
- "rusuna-http-client",
- "rusuna-sqlx",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "rusuna-http-client"
-version = "0.5.0"
-dependencies = [
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "rustls",
  "tokio",
 ]
 
@@ -1976,11 +1896,8 @@ dependencies = [
  "httpdate",
  "roxmltree",
  "rusuna",
- "rusuna-async-graphql",
- "rusuna-axum",
  "rusuna-cli",
- "rusuna-events",
- "rusuna-sqlx",
+ "rusuna-server",
  "serde_json",
  "sha1 0.11.0",
  "sqlx",
@@ -1990,14 +1907,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "rusuna-sqlx"
+name = "rusuna-server"
 version = "0.5.0"
 dependencies = [
+ "async-graphql",
+ "async-graphql-axum",
+ "async-graphql-value",
+ "async-trait",
+ "axum",
+ "base64",
+ "bytes",
  "chrono",
+ "croner",
+ "encoding_rs",
+ "form_urlencoded",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http",
+ "http-body-util",
+ "httpdate",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "mime",
+ "percent-encoding",
+ "quick-xml",
+ "roxmltree",
+ "rustls",
  "rusuna",
+ "serde",
  "serde_json",
+ "sha1 0.11.0",
  "sqlx",
  "tokio",
+ "tower",
+ "url",
+ "uuid",
 ]
 
 [[package]]

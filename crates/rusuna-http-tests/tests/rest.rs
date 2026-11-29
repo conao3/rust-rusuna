@@ -1,6 +1,6 @@
 mod support;
 
-use rusuna_axum::{Endpoint, RestMethod};
+use rusuna_server::routes::{Endpoint, RestMethod};
 use serde_json::{Value as Json, json};
 use sqlx::Row;
 use std::collections::HashMap;
@@ -33,8 +33,8 @@ fn endpoints() -> Vec<Endpoint> {
 async fn build(
     schemas: HashMap<String, async_graphql::dynamic::Schema>,
     endpoints: Vec<Endpoint>,
-) -> Result<axum::Router, rusuna_axum::EndpointError> {
-    rusuna_axum::rest(schemas, endpoints, |parts: &axum::http::request::Parts| {
+) -> Result<axum::Router, rusuna_server::routes::EndpointError> {
+    rusuna_server::routes::rest(schemas, endpoints, |parts: &axum::http::request::Parts| {
         let session = session(parts);
         async move { Ok(session) }
     })
@@ -45,7 +45,7 @@ async fn serve_rest(pool: &sqlx::PgPool) -> SocketAddr {
     let schemas = schemas(&fixture("mutations/schema.graphql"), pool, None);
     let app = build(schemas.clone(), endpoints()).await.unwrap().route(
         "/graphql",
-        rusuna_axum::graphql(schemas, |parts: &axum::http::request::Parts| {
+        rusuna_server::routes::graphql(schemas, |parts: &axum::http::request::Parts| {
             let session = session(parts);
             async move { Ok(session) }
         }),

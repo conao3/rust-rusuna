@@ -9,7 +9,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, TimeDelta};
 use futures_util::StreamExt;
 use rusuna::{Session, Value};
-use rusuna_async_graphql::{
+use rusuna_server::graphql::{
     Builder, ClientHeaders, PasswordType, RemoteSchema, RestSource, SoapSource, SoapVersion,
 };
 use serde_json::{Value as Json, json};

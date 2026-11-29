@@ -1,14 +1,20 @@
 .PHONY: check
 check:
 	nix fmt -- --ci
-	cargo check -p rusuna-async-graphql -p rusuna-axum --no-default-features
-	cargo test -p rusuna-axum --no-default-features
+	$(MAKE) check-server-features
+	cargo test -p rusuna-server --no-default-features --features axum --test countryinfo --test pokeapi --test rest_only
 	cargo clippy --workspace --all-targets --features rusuna-http-tests/events -- -D warnings
 	cargo clippy --all-targets --manifest-path bench/Cargo.toml -- -D warnings
 	lake -d lean build --wfail
 	git diff --exit-code -- .leanfran lean
 	test -z "$$(git ls-files --others --exclude-standard -- .leanfran lean)"
 	tools/with-postgres.sh tests/fixtures/schema.sql tests/fixtures/seed.sql -- cargo test --workspace --features rusuna-http-tests/events
+
+.PHONY: check-server-features
+check-server-features:
+	for features in "" graphql axum postgres events graphql,events postgres,graphql,axum,events; do \
+	  cargo check -p rusuna-server --no-default-features --features "$$features" || exit $$?; \
+	done
 
 .PHONY: audit
 audit:

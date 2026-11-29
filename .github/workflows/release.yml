@@ -16,7 +16,7 @@ concurrency:
   group: release
 env:
   CRATE: rusuna
-  CRATES: rusuna rusuna-http-client rusuna-sqlx rusuna-events rusuna-async-graphql rusuna-axum
+  CRATES: rusuna rusuna-server
   VERSION_FILES: Cargo.toml Cargo.lock bench/Cargo.lock flake.nix
   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 defaults:

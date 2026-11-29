@@ -193,7 +193,7 @@ fn reachable(roots: &Roots, types: &mut BTreeMap<String, Shape>) {
 }
 
 async fn introspect(schema: &Arc<rusuna::Schema>, role: &str) -> Json {
-    let built = rusuna_async_graphql::Builder::new(schema.clone(), role)
+    let built = rusuna_server::graphql::Builder::new(schema.clone(), role)
         .build()
         .unwrap()
         .query_field(Field::new("viewer", TypeRef::named(TypeRef::INT), |_| {
@@ -270,7 +270,7 @@ async fn introspection_equals_the_expanded_sdl_of_each_role() {
 fn hand_written_fields_name_declared_row_types_and_scalar_fields() {
     let schema = Arc::new(rusuna::Schema::from_sdl(&fixture("permissions.graphql")).unwrap());
     let build = |type_name: &str, requires: &[&str]| {
-        rusuna_async_graphql::Builder::new(schema.clone(), "reviewer")
+        rusuna_server::graphql::Builder::new(schema.clone(), "reviewer")
             .field(
                 type_name,
                 "extra",

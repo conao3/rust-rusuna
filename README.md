@@ -42,7 +42,7 @@ the published crates without Lean.
 ## Status
 
 rusuna loads a mapping schema from SDL and compiles GraphQL query, mutation and subscription
-documents to SQL. `rusuna-events` runs event triggers and cron triggers beside it.
+documents to SQL. `rusuna-server` executes those statements and runs event triggers and cron triggers.
 
 | Feature | State |
 |---|---|
@@ -67,12 +67,9 @@ The workspace has these crates:
 | Crate | Role |
 |---|---|
 | `rusuna` | The compiler: SDL, GraphQL text and Lean core. No I/O. |
-| `rusuna-sqlx` | Runs compiled statements on PostgreSQL with sqlx 0.9 and returns the `data` JSON; polls subscriptions. |
-| `rusuna-async-graphql` | Builds an async-graphql 7 dynamic schema for one role, beside hand-written fields, remote schemas and REST and SOAP data sources. |
-| `rusuna-axum` | axum 0.8 routes (`POST`, WebSocket and REST endpoints) that pick the role's schema and execute the request. |
-| `rusuna-events` | Records row changes with PostgreSQL triggers and delivers them, cron occurrences and scheduled events to Rust handlers and webhooks. |
-| `rusuna-http-client` | The hyper 1 and rustls HTTP client of webhooks, remote schemas and REST and SOAP data sources. |
-| `rusuna-cli` | The `rusuna` command (not published). |
+| `rusuna-server` | PostgreSQL execution and subscription polling, async-graphql dynamic schemas, axum routes and event workers. |
+| `rusuna-cli` | The `rusuna` command (unpublished). |
+| `rusuna-http-tests` | HTTP integration tests (unpublished). |
 
 ## Install
 
@@ -80,9 +77,20 @@ The workspace has these crates:
 cargo add rusuna
 ```
 
-Add `rusuna-sqlx`, `rusuna-async-graphql`, `rusuna-axum` or `rusuna-events` for the layers
-you need. The published crates build with cargo and a C toolchain; you don't need Lean or
-Lake (see [Publishing](#publishing)).
+Add the server for PostgreSQL execution and axum routes.
+
+```sh
+cargo add rusuna-server
+```
+
+| Feature | Module | Role |
+|---|---|---|
+| `postgres` | `rusuna_server::postgres` | Executes compiled statements with sqlx 0.9 and polls PostgreSQL subscriptions. |
+| `graphql` | `rusuna_server::graphql` | Builds an async-graphql 7 dynamic schema per role with hand-written fields, remote schemas and REST and SOAP data sources. |
+| `axum` | `rusuna_server::routes` | Serves GraphQL over POST and WebSocket and adds REST endpoints with axum 0.8. Enables `graphql`. |
+| `events` | `rusuna_server::events` | Delivers PostgreSQL row changes, cron occurrences and scheduled events to Rust handlers and webhooks. Enables `postgres`. |
+
+The default features are `postgres` and `axum`. For REST or SOAP without PostgreSQL, use `cargo add rusuna-server --no-default-features --features axum` for routes or select `graphql` for just the schema. For a standalone event worker, use `cargo add rusuna-server --no-default-features --features events`. The packages build with Cargo and a C toolchain. See [Publishing](#publishing).
 
 ## Usage
 
@@ -113,9 +121,9 @@ for field in fields {
 }
 ```
 
-Execute each `CompiledField.compiled` with a PostgreSQL client and put its JSON result
-under `CompiledField.response_key` in the response's `data` object; `rusuna-sqlx` does
-this. `CompiledField.mutation` is true for mutation roots. Compilation performs no I/O.
+`rusuna_server::postgres::execute` runs each `CompiledField.compiled` with a PostgreSQL
+client and puts its JSON result under `CompiledField.response_key` in the response's
+`data` object. `CompiledField.mutation` is true for mutation roots. Compilation performs no I/O.
 `Schema::parse_query(query, &variables, operation_name, role)` returns the expanded
 `Vec<Selection>`; `Schema::compile` also calls the Lean compiler for each root.
 `variables` is a JSON object; `operation_name: Option<&str>` is required when a document
@@ -473,7 +481,7 @@ mutation {
 `Schema::compile` and `rusuna query compile-sql` accept query and mutation documents.
 They return one `CompiledField` per root field in document order. **The caller must execute
 all fields of a mutation, in order, on one transaction and roll it back if any field
-fails.** The `rusuna` crate compiles statements; `rusuna_sqlx::execute` and the
+fails.** The `rusuna` crate compiles statements; `rusuna_server::postgres::execute` and the
 async-graphql parts open the connection and the transaction.
 The lower-level API is `Schema::compile_mutation(&MutationArguments, &[Selection],
 &Session)`. `Table::primary_key` and `Table::write_permissions` provide the equivalent
@@ -513,13 +521,13 @@ include the deleted row's pre-change version.
 
 ```rust
 let fields = schema.compile(query, &variables, None, &session)?;
-let data: serde_json::Map<String, serde_json::Value> = rusuna_sqlx::execute(&pool, &fields).await?;
+let data: serde_json::Map<String, serde_json::Value> = rusuna_server::postgres::execute(&pool, &fields).await?;
 ```
 
-`rusuna_sqlx::execute(&PgPool, &[CompiledField])` runs a query's root fields one after
+`rusuna_server::postgres::execute(&PgPool, &[CompiledField])` runs a query's root fields one after
 another on one pooled connection. When any field is a mutation root, it runs all fields in
 document order on one transaction, rolls back on the first error and commits otherwise.
-`rusuna_sqlx::fetch(&mut PgConnection, &Compiled)` runs one statement, including on a
+`rusuna_server::postgres::fetch(&mut PgConnection, &Compiled)` runs one statement, including on a
 transaction the caller holds, and returns its JSON value (`null` for an absent row).
 
 Parameters take the types PostgreSQL infers for them: `fetch` prepares the statement
@@ -531,14 +539,14 @@ its type. `Int` binds to `int2`, `int4` (both range checked), `int8`, `float4` a
 offset) and `date` (`YYYY-MM-DD`). `Null` binds to any type. Other combinations are
 `Error::Parameter` before the statement runs.
 
-`rusuna_sqlx::Error` is `PermissionCheck` for a violated insert or update check
+`rusuna_server::postgres::Error` is `PermissionCheck` for a violated insert or update check
 (`rusuna::is_permission_check_error`), `Parameter { index, message }` and
 `Database(sqlx::Error)`. `PermissionCheck` displays Hasura's message,
 `PERMISSION_CHECK_MESSAGE`.
 
 ## async-graphql schema
 
-`rusuna-async-graphql` turns `Schema::expanded_sdl(role)` into the types of an
+`rusuna_server::graphql` turns `Schema::expanded_sdl(role)` into the types of an
 [async-graphql 7 dynamic schema](https://docs.rs/async-graphql/7.2.1/async_graphql/dynamic/index.html):
 objects, input objects, enums, custom scalars and the root fields. Each rusuna root field
 is resolved by one statement. Its resolver reads the field's alias, arguments with
@@ -553,10 +561,10 @@ SQL.
 ```rust
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, TypeRef};
 
-let parts = rusuna_async_graphql::Builder::new(schema.clone(), "user")
+let parts = rusuna_server::graphql::Builder::new(schema.clone(), "user")
     .field("article", "wordCount", TypeRef::named_nn(TypeRef::INT), &["title"], |ctx| {
         FieldFuture::new(async move {
-            let title = rusuna_async_graphql::parent_column(&ctx, "title")?;
+            let title = rusuna_server::graphql::parent_column(&ctx, "title")?;
             Ok(Some(async_graphql::Value::from(
                 title.as_str().unwrap_or_default().split_whitespace().count() as i32,
             )))
@@ -580,11 +588,11 @@ let response = graphql
 - **One schema per role.** `Builder::new(schema, role)` builds the types of that role's
   expanded SDL, so types, root fields, columns and operations the role may not use are
   absent from both introspection and execution. Build one async-graphql schema for each
-  role (`rusuna::Schema::roles()`) and choose it per request; `rusuna-axum` does this.
+  role (`rusuna::Schema::roles()`) and choose it per request; `rusuna_server::routes` does this.
   The resolver rejects a `Session` of another role with `access-denied`.
 - **Session and pool.** The resolvers read `rusuna::Session` from the request data
   (`Request::data`) or the WebSocket connection data, and `sqlx::PgPool` (and
-  `rusuna_sqlx::Subscriptions` for subscriptions) from the schema or request data. Authentication
+  `rusuna_server::postgres::Subscriptions` for subscriptions) from the schema or request data. Authentication
   and the construction of the session belong to the caller.
 - **Hand-written fields above rusuna.** `Parts::root_field(name)` returns a new
   `dynamic::Field` that resolves the query root `name` wherever it is registered, for
@@ -619,7 +627,7 @@ let response = graphql
   7.2.1 resolves each occurrence separately, and a write runs once.
 - **Subscriptions.** Each field of the role's `Subscription` root resolves to a stream: the
   resolver compiles the field like a query root field and subscribes to the statement on
-  the `rusuna_sqlx::Subscriptions` it reads from the schema or request data (next section).
+  the `rusuna_server::postgres::Subscriptions` it reads from the schema or request data (next section).
   `Parts::subscription_field` adds a hand-written `dynamic::SubscriptionField`. A role
   without query root fields has no `Subscription` root, and async-graphql 7.2.1 then
   answers every operation sent over WebSocket, including queries, with `Subscription root
@@ -646,11 +654,11 @@ let response = graphql
 ```rust
 let app = axum::Router::new().route(
     "/api/graphql",
-    rusuna_axum::graphql(schemas.clone(), |parts: &axum::http::request::Parts| {
+    rusuna_server::routes::graphql(schemas.clone(), |parts: &axum::http::request::Parts| {
         let session = authenticate(&parts.headers);
         async move { session }
     })
-    .merge(rusuna_axum::graphql_ws(
+    .merge(rusuna_server::routes::graphql_ws(
         schemas,
         |parts: &axum::http::request::Parts, payload: serde_json::Value| {
             let session = authenticate_connection(&parts.headers, &payload);
@@ -660,14 +668,14 @@ let app = axum::Router::new().route(
 );
 ```
 
-`rusuna_axum::graphql(HashMap<String, dynamic::Schema>, session)` is a `POST` route. The
+`rusuna_server::routes::graphql(HashMap<String, dynamic::Schema>, session)` is a `POST` route. The
 session function receives the request head and returns `Result<rusuna::Session,
 axum::response::Response>`; an error response is sent as is. The route executes the
 request on the schema of the session's role with the session in the request data, and
 answers `access-denied` for a role without a schema. Request parsing and the response
 are [async-graphql-axum](https://docs.rs/async-graphql-axum/7.2.1/async_graphql_axum/).
 
-`rusuna_axum::graphql_ws(HashMap<String, dynamic::Schema>, session)` is a `GET` route that
+`rusuna_server::routes::graphql_ws(HashMap<String, dynamic::Schema>, session)` is a `GET` route that
 upgrades to a WebSocket and speaks the
 [`graphql-transport-ws`](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md)
 protocol through async-graphql-axum. The client's first message must be `connection_init`.
@@ -685,7 +693,7 @@ role schemas, like Hasura's remote schemas. Clients select them in the same oper
 rusuna's root fields; rusuna forwards each remote root field to its server.
 
 ```rust
-use rusuna_async_graphql::{Builder, RemoteSchema};
+use rusuna_server::graphql::{Builder, RemoteSchema};
 
 let weather = RemoteSchema::new("weather", "https://weather.example.com/graphql")?
     .header("authorization", &token)?
@@ -723,9 +731,9 @@ query { article(limit: 2) { id title } weather(city: "Oslo") { temperature stati
   explicit null argument isn't sent. Each remote root field of a request is one
   HTTP `POST` (`content-type: application/json`, the fixed headers of `header`, and the
   client request headers named by `forward_header`). The client headers come from the
-  request data `ClientHeaders`, which the `rusuna-axum` routes add. Remote values are read
+  request data `ClientHeaders`, which the `rusuna_server::routes` routes add. Remote values are read
   from the response like rusuna's own rows, so a remote field below the root issues no
-  request. The client is `rusuna-http-client` (hyper 1 with rustls); `timeout` (default
+  request. The HTTP client uses hyper 1 with rustls. `timeout` (default
   `REMOTE_TIMEOUT`, 60 seconds) bounds a request.
 - **Errors.** When the server answers with `errors`, the root field is null and carries
   the message of the first remote error with `extensions.code` `remote-schema-error` and
@@ -749,14 +757,12 @@ aren't forwarded. REST response objects can also select remote data through
 `@rest` maps a GraphQL query field to a GET request and a mutation root field to a
 POST, PUT, PATCH, or DELETE request. The SDL declares the arguments, response types, and roles. Rust configures the `RestSource` base URL and headers.
 
-The `postgres` feature of `rusuna-async-graphql` and `rusuna-axum` is enabled by default. It provides table resolvers, PostgreSQL subscription polling, and relationships between tables and REST or SOAP data. The optional `events` feature also enables `postgres`.
+The default `postgres` feature provides table resolvers, PostgreSQL subscription polling and relationships between tables and REST or SOAP data. Set `default-features = false, features = ["axum"]` for REST or SOAP without PostgreSQL. This configuration supports `RestSource`, `@rest` fields, REST subscriptions and remote schemas. `Builder::build` returns an error for a schema with tables.
 
-Set `default-features = false` on these crates to build without sqlx. `RestSource`, `@rest` fields, REST subscriptions, and remote schemas work in this configuration. `Builder::build` returns an error for a schema with tables.
-
-Run the [PokéAPI example](crates/rusuna-axum/examples/pokeapi.graphql).
+Run the [PokéAPI example](crates/rusuna-server/examples/pokeapi.graphql).
 
 ```sh
-cargo run -p rusuna-axum --no-default-features --example pokeapi
+cargo run -p rusuna-server --no-default-features --features axum --example pokeapi
 ```
 
 Send this query to `http://127.0.0.1:3000/graphql`.
@@ -972,7 +978,7 @@ applies to individual requests and batches.
 reachable types. `schema expand-sdl` preserves REST directives and `query compile-sql`
 returns `Error::RestField` for REST roots. Upstream errors use `rest-source-error` with
 an HTTP status or a reason. `not_found: null` maps HTTP 404 to null on nullable fields.
-A saved GraphQL operation served by `rusuna_axum::rest` returns HTTP 502 for a
+A saved GraphQL operation served by `rusuna_server::routes::rest` returns HTTP 502 for a
 `rest-source-error`.
 
 ### REST subscriptions
@@ -1008,10 +1014,10 @@ relationship or a table-to-REST field fails at subscription startup.
 
 Use `@soap` on query and mutation roots, on fields of REST and SOAP response objects, and on fields of `@table` types. Register each endpoint with `Builder::soap(SoapSource::new(name, url)?)`. SOAP and REST can use the same source name in one schema. Both adapters work with `--no-default-features` for schemas without tables.
 
-The [CountryInfoService schema](crates/rusuna-axum/examples/countryinfo.graphql) shows both a query root and a nested operation. Run the example with SOAP 1.1 or pass `1.2` for SOAP 1.2.
+The [CountryInfoService schema](crates/rusuna-server/examples/countryinfo.graphql) shows both a query root and a nested operation. Run the example with SOAP 1.1 or pass `1.2` for SOAP 1.2.
 
 ```sh
-cargo run -p rusuna-axum --no-default-features --example countryinfo -- 127.0.0.1:3000 1.1
+cargo run -p rusuna-server --no-default-features --features axum --example countryinfo -- 127.0.0.1:3000 1.1
 ```
 
 Send this query to `http://127.0.0.1:3000/graphql`. The public endpoint uses HTTP.
@@ -1078,7 +1084,7 @@ Set `subscribe: true` on a SOAP query root to poll at `SoapSource::poll_interval
 Call `SoapSource::soap_header(xml)?` once per fixed header element. Supply its namespace declarations in the XML. Use `{{$session-variable}}` in element text or attribute values to insert XML-escaped session data. A missing or null session variable produces a validation error, as it does with `session_header`.
 
 ```rust,ignore
-use rusuna_async_graphql::{PasswordType, SoapSource};
+use rusuna_server::graphql::{PasswordType, SoapSource};
 use std::time::Duration;
 
 let source = SoapSource::new("orders", "https://example.com/soap")?
@@ -1107,15 +1113,15 @@ On a SOAP-only response type, declare a nullable field such as `trace: String @s
 
 ## REST endpoints
 
-`rusuna_axum::rest` serves named GraphQL documents as REST routes, like Hasura's RESTified
+`rusuna_server::routes::rest` serves named GraphQL documents as REST routes, like Hasura's RESTified
 endpoints. Each endpoint binds one query or mutation to a URL pattern and HTTP methods,
 and runs it on the same role schemas, sessions, permissions and transactions as the
 GraphQL route.
 
 ```rust
-use rusuna_axum::{Endpoint, RestMethod};
+use rusuna_server::routes::{Endpoint, RestMethod};
 
-let rest = rusuna_axum::rest(
+let rest = rusuna_server::routes::rest(
     schemas.clone(),
     vec![
         Endpoint::new(
@@ -1198,11 +1204,11 @@ OpenAPI export are outside this crate.
 ## Subscriptions
 
 ```rust
-let subscriptions = rusuna_sqlx::Subscriptions::new(
+let subscriptions = rusuna_server::postgres::Subscriptions::new(
     pool.clone(),
-    rusuna_sqlx::SubscriptionOptions { interval: Duration::from_secs(1), batch_size: 100 },
+    rusuna_server::postgres::SubscriptionOptions { interval: Duration::from_secs(1), batch_size: 100 },
 );
-let graphql = rusuna_async_graphql::Builder::new(schema.clone(), "user")
+let graphql = rusuna_server::graphql::Builder::new(schema.clone(), "user")
     .build()?
     .schema()
     .data(pool.clone())
@@ -1219,7 +1225,7 @@ statement is the one the query compiles to, so the role's read permissions (row
 conditions and columns) apply to the subscription as they apply to the query, and the
 permission theorems hold for it unchanged.
 
-`rusuna_sqlx::Subscriptions` polls the statements. Subscriptions with the same role and
+`rusuna_server::postgres::Subscriptions` polls the statements. Subscriptions with the same role and
 the same SQL text form a group: `compile_erase` proves that inputs differing only in
 values (variables and session values) compile to the same text, so these are the
 subscriptions that differ in values only. Every `interval` (default 1 second) each
@@ -1231,11 +1237,11 @@ fails that subscription without joining the group. The interval counts from the 
 run. When the statement of a batch fails, each subscription of the batch runs alone, so a
 database error reaches only the subscriptions whose own statement fails; the group keeps
 polling and sends a later success again. A group exists while it has subscriptions:
-`complete`, a closed connection or dropping a `rusuna_sqlx::Subscription` leaves the group,
+`complete`, a closed connection or dropping a `rusuna_server::postgres::Subscription` leaves the group,
 and the last one leaving stops its runs. `Subscriptions::stats()` reports the groups,
 subscriptions, runs and the statements of runs.
 
-The statement of a group is `rusuna_sqlx::Multiplexed`. It reads one `jsonb[]` parameter,
+The statement of a group is `rusuna_server::postgres::Multiplexed`. It reads one `jsonb[]` parameter,
 the parameters of each subscription as one JSON array, and runs the compiled statement
 once per array in a `LEFT JOIN LATERAL` subquery. For the role `user` of
 `tests/fixtures/permissions.graphql` and
@@ -1248,7 +1254,7 @@ SELECT "__rusuna_subscription"."id", "__rusuna_result"."value" FROM unnest($1::j
 with one array per subscription, `["2","3"]` for `$min = 2` and `user_id = 3`. Each
 placeholder `$k` of the compiled statement becomes element `k - 1` of the array, cast to
 the type PostgreSQL infers for `$k` when `Multiplexed::prepare` prepares the compiled
-statement. The values are written as text in the form `rusuna_sqlx::fetch` would send:
+statement. The values are written as text in the form `rusuna_server::postgres::fetch` would send:
 integers and floats in decimal (`float4` values rounded to `f32` first), date and time
 values as the microsecond `fetch` binds, in ISO 8601 with years past 9999 written in
 full and `BC` for years before 1. The types are those `fetch` binds; another inferred type
@@ -1281,13 +1287,15 @@ and then sends a result with the same rows in another order.
 
 ## Event triggers and cron triggers
 
-`rusuna-events` calls your code when rows change and at the times of cron expressions.
+`rusuna_server::events` calls your code when rows change and at the times of cron expressions.
 A PostgreSQL row trigger records each change in a table; a worker inside your process
 delivers the recorded events to async Rust handlers or webhooks, and retries failed
 deliveries.
 
 ```rust
-use rusuna_events::{Cause, CronTrigger, Event, EventTrigger, Events, Operation, Retry, Webhook, WorkerOptions};
+use rusuna_server::events::{
+    Cause, CronTrigger, Event, EventTrigger, Events, Operation, Retry, Webhook, WorkerOptions,
+};
 use std::time::Duration;
 
 let events = Events::new()
@@ -1334,8 +1342,8 @@ the handlers. The same declaration has a JSON form with the keys `Name`, `Table`
 rusuna events generate-migration --triggers file://events.json --output text > migrations/0005_events.sql
 ```
 
-`rusuna_events::migration(&triggers)` (and `Events::migration`) returns the same SQL.
-Add it to your own migrations, or apply it with `rusuna_events::migrate(&pool,
+`rusuna_server::events::migration(&triggers)` (and `Events::migration`) returns the same SQL.
+Add it to your own migrations, or apply it with `rusuna_server::events::migrate(&pool,
 &triggers)` (`Events::migrate`), which runs it in one transaction under an advisory lock.
 The script creates:
 
@@ -1419,8 +1427,7 @@ headers of the `Webhook`; a 2xx status is a success. A name has one delivery. Th
 hyper 1 with rustls (the ring provider and the webpki root certificates), so it builds
 without OpenSSL or CMake.
 
-Enable the optional `events` feature of `rusuna-async-graphql` or `rusuna-axum`
-to create an event destination with `source.webhook("/events")?`. Pass the returned
+Enable both `graphql` and `events` to create an event destination with `source.webhook("/events")?`. Pass the returned
 `Webhook` to `Events::webhook`. The path is appended to the source's base URL,
 and the webhook inherits only the fixed headers configured with `source.header`.
 
@@ -1448,7 +1455,7 @@ time an attempt may take (`timeout`, default 60 seconds). An error, a handler pa
 non-2xx status, a connection error or the timeout fails the attempt; at the timeout the
 handler's future is dropped. An event whose attempts reach `max_retries + 1` without a
 success stays in the table as `failed` and isn't tried again.
-`rusuna_events::redeliver(executor, id)` makes a failed event pending again with its
+`rusuna_server::events::redeliver(executor, id)` makes a failed event pending again with its
 attempts counted from zero.
 
 **Delivery is at least once.** A handler or webhook can receive an event again: when the
@@ -1498,7 +1505,7 @@ claim that another worker has since taken over can't overwrite the newer result.
   claimed events, delivered and failed attempts, and database errors. A database error
   doesn't stop the worker; it tries again at the next poll.
 
-`rusuna_events::cleanup(executor, before)` deletes delivered events completed before
+`rusuna_server::events::cleanup(executor, before)` deletes delivered events completed before
 `before`, with their invocations, and keeps the latest occurrence of each cron trigger.
 Run it on a schedule of your own, for example from a cron trigger. Failed and pending
 events stay.
@@ -1522,7 +1529,7 @@ trigger's `tolerance` (default six hours, `CronTrigger::tolerance`), at most 100
 older ones are skipped. A cron trigger with no recorded occurrence starts with the next
 occurrence after the worker starts. `cleanup` keeps the latest occurrence for this reason.
 
-`rusuna_events::schedule(executor, name, at, payload)` records a one-off event of `name`
+`rusuna_server::events::schedule(executor, name, at, payload)` records a one-off event of `name`
 due at `at` and returns its id. Pass a transaction to record it only if the transaction
 commits. It is delivered to the handler or webhook of `name`.
 
@@ -1541,13 +1548,13 @@ column selections for the payload, and dropping triggers of removed declarations
 
 ## Example server
 
-`crates/rusuna-axum/examples/blog.rs` serves `blog.graphql` with roles `reader` and
+`crates/rusuna-server/examples/blog.rs` serves `blog.graphql` with roles `reader` and
 `writer`, chosen by the `x-role` header, with `x-user-id` as the `user_id` session value.
 It adds the hand-written `viewer { role article }` and `article.wordCount`.
 
 ```sh
-nix develop --command tools/with-postgres.sh crates/rusuna-axum/examples/blog.sql -- \
-  cargo run -p rusuna-axum --features events --example blog
+nix develop --command tools/with-postgres.sh crates/rusuna-server/examples/blog.sql -- \
+  cargo run -p rusuna-server --features events --example blog
 ```
 
 In another terminal:
@@ -1864,20 +1871,20 @@ Outside the proofs:
 - `src/lib.rs`, which converts public Rust types to Lean types and back; SDL parsing,
   role-specific SDL rendering and scalar type checking in `src/graphql/`; authentication
   and construction of the session by the caller.
-- `rusuna-sqlx`, `rusuna-async-graphql` and `rusuna-axum`: parameter encoding, the
-  dynamic schema, the selection hand-off, transactions, HTTP and WebSocket. The HTTP tests
-  cover them.
+- The `postgres`, `graphql` and `routes` modules in `rusuna-server`: parameter encoding,
+  the dynamic schema, the selection hand-off, transactions, HTTP and WebSocket. The HTTP
+  tests cover them.
 - The row limits inside a mutation's `returning`. `resolve_limits` concerns query plans; the
   mutation fixtures of a limited role test `returning`.
-- The multiplexed subscription statement. `rusuna-sqlx` rewrites the placeholders of the
+- The multiplexed subscription statement. `rusuna_server::postgres` rewrites the placeholders of the
   SQL text in Rust; `placeholders_numbered` fixes what it expects, and a test runs the
   rewritten statement of every admin and permission fixture against its single statements.
 - `unquoteChars` as a description of PostgreSQL's reader.
 - The statements of native queries and the functions of `@function`. They are trusted input of
   the schema author; the proofs show that their text and calls reach the SQL as declared and
   their arguments only as parameters, not what PostgreSQL computes from them.
-- `rusuna-events`: the trigger function, the claim and lease statements, cron occurrences
-  and webhook delivery. The tests in `crates/rusuna-events/tests` cover them on PostgreSQL.
+- The `events` module: the trigger function, the claim and lease statements, cron occurrences
+  and webhook delivery. The tests in `crates/rusuna-server/tests/events.rs` cover them on PostgreSQL.
 
 ## Results and speed
 
@@ -1912,7 +1919,7 @@ B at 0.2 ms (0.2–0.6), and C at 4.2 ms (3.8–6.8), 15 runs each. These smalle
 sets also match Hasura.
 
 The same comparisons run over HTTP in `crates/rusuna-http-tests`: an axum server built
-with `rusuna-axum`, one async-graphql schema per role and hand-written `viewer` and
+with `rusuna_server::routes`, one async-graphql schema per role and hand-written `viewer` and
 `article.wordCount` fields answers all 43 admin queries and 19 permission queries with
 the `data` of the Hasura statements, and all 64 mutation fixtures with Hasura's
 responses and table states, including 7 permission-check violations with Hasura's message
@@ -1920,7 +1927,7 @@ and code, and the multi-root mutations. Further tests cover a failing third root
 that rolls back the first two, variables with defaults, omitted variables, enum and
 `on_conflict` inputs as variables, repeated mutation response keys, fragments and
 `@skip`, hidden types and root fields per role, and introspection against the expanded
-SDL of 12 role and schema pairs. `crates/rusuna-sqlx/tests` binds every supported
+SDL of 12 role and schema pairs. `crates/rusuna-server/tests/types.rs` binds every supported
 parameter type and checks the mutation transaction without async-graphql.
 
 `crates/rusuna-http-tests/tests/views.rs` maps a view and a materialized view
@@ -1977,7 +1984,7 @@ plans, returns the result of each single statement, and every supported paramete
 keeps its value. A subscription whose statement fails, at subscription or later, gets
 the error alone while its group keeps sending the other results.
 
-The event tests in `crates/rusuna-events/tests/events.rs` each create their own database.
+The event tests in `crates/rusuna-server/tests/events.rs` each create their own database.
 Inserts, updates and deletes, each once through a rusuna mutation and once in plain SQL,
 reach the handler with the right `old` and `new`; a rolled-back insert records no event;
 update columns and operations select the changes that record events. A non-superuser
@@ -2006,7 +2013,7 @@ nix develop --command make check
 nix build
 ```
 
-`make check` builds both GraphQL adapters and runs the HTTP data-source integration tests with default features disabled. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d lean build --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
+`make check` checks the server feature combinations and runs the HTTP data-source integration tests with only the `axum` feature requested. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d lean build --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
 
 `make audit` runs the leanassay audit of the theorems. Run it after a change to the Lean code or its theorems. `make bench` runs the
 measurement above, `make survey` prints the leanassay tables of the functions outside the
@@ -2015,10 +2022,9 @@ Each test that loads its own tables creates its own database in the cluster.
 
 ## Publishing
 
-`cargo package --workspace --exclude rusuna-cli --exclude rusuna-http-tests` builds the
-6 published crates; their dependencies on each other carry the workspace version, so
-they are published in the order `rusuna`, `rusuna-http-client`, `rusuna-sqlx`,
-`rusuna-events`, `rusuna-async-graphql`, `rusuna-axum`. The `rusuna` package contains `src/` and `.leanfran/cache/`, the Rust
+`cargo publish --workspace --locked --dry-run` packages and verifies `rusuna` and
+`rusuna-server`. Publish `rusuna` first because `rusuna-server` depends on it at the
+workspace version. The `rusuna` package contains `src/` and `.leanfran/cache/`, the Rust
 leanfran generated from the `lean!` block. Its build script copies the cached module and
 needs neither Lean nor Lake, so a crate that depends on the published `rusuna`
 ([leanfran](https://crates.io/crates/leanfran) and `leanfran-build` 0.14.0 come from
@@ -2033,8 +2039,8 @@ gh workflow run release.yml --ref master -f version_bump=patch
 ```
 
 The `Release` workflow bumps the workspace version, runs
-`cargo publish --workspace --dry-run`, pushes the version commit and the `v<version>` tag,
-publishes the 6 crates to crates.io with trusted publishing in the order above, and
+`cargo publish --workspace --locked --dry-run`, pushes the version commit and the `v<version>` tag,
+publishes the 2 crates to crates.io with trusted publishing in the order above, and
 creates the GitHub Release. Choose `minor` for a version that adds fields or variants to
 the public types, and `major` for a larger bump.
 

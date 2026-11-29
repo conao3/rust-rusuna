@@ -2,7 +2,7 @@ mod support;
 
 use axum::extract::Path;
 use axum::{Json as AxumJson, Router};
-use rusuna_async_graphql::{Builder, RestSource};
+use rusuna_server::graphql::{Builder, RestSource};
 use serde_json::{Value as Json, json};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -164,7 +164,9 @@ async fn matches_single_queries_with_one_statement_and_applies_permissions() {
             &session,
         ).unwrap();
         expected.push(Json::Object(
-            rusuna_sqlx::execute(&pool, &fields).await.unwrap(),
+            rusuna_server::postgres::execute(&pool, &fields)
+                .await
+                .unwrap(),
         ));
     }
     expected.push(json!({"entries": []}));

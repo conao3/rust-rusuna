@@ -1,6 +1,6 @@
 mod support;
 
-use rusuna_axum::{Endpoint, RestMethod};
+use rusuna_server::routes::{Endpoint, RestMethod};
 use serde_json::{Value as Json, json};
 use support::*;
 use tokio::net::TcpListener;
@@ -49,7 +49,7 @@ async fn function_roots_are_rest_endpoints() {
         &["schema.sql", "seed.sql", "functions.sql"],
     )
     .await;
-    let app = rusuna_axum::rest(
+    let app = rusuna_server::routes::rest(
         schemas(&fixture("functions.graphql"), &pool, None),
         vec![Endpoint::new(
             "totals",

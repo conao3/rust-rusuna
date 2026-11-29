@@ -3,7 +3,7 @@ mod common;
 mod support;
 
 use futures_util::{SinkExt, StreamExt};
-use rusuna_sqlx::{Multiplexed, SubscriptionOptions, SubscriptionStats, Subscriptions};
+use rusuna_server::postgres::{Multiplexed, SubscriptionOptions, SubscriptionStats, Subscriptions};
 use serde_json::{Value as Json, json};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -36,7 +36,7 @@ fn role_schemas(
         .into_iter()
         .chain(["visitor".to_string()])
         .map(|role| {
-            let parts = rusuna_async_graphql::Builder::new(schema.clone(), &role)
+            let parts = rusuna_server::graphql::Builder::new(schema.clone(), &role)
                 .build()
                 .unwrap();
             let built = parts
@@ -62,14 +62,17 @@ fn role_schemas(
 async fn serve_ws(schemas: HashMap<String, async_graphql::dynamic::Schema>) -> SocketAddr {
     let app = axum::Router::new().route(
         "/graphql",
-        rusuna_axum::graphql_ws(schemas, |_: &axum::http::request::Parts, payload: Json| {
-            let role = payload["role"].as_str().map(str::to_string);
-            let session = payload.get("session").cloned().unwrap_or(json!({}));
-            async move {
-                let role = role.ok_or_else(|| "the payload names no role".to_string())?;
-                rusuna::Session::from_json(role, &session).map_err(|e| e.to_string())
-            }
-        }),
+        rusuna_server::routes::graphql_ws(
+            schemas,
+            |_: &axum::http::request::Parts, payload: Json| {
+                let role = payload["role"].as_str().map(str::to_string);
+                let session = payload.get("session").cloned().unwrap_or(json!({}));
+                async move {
+                    let role = role.ok_or_else(|| "the payload names no role".to_string())?;
+                    rusuna::Session::from_json(role, &session).map_err(|e| e.to_string())
+                }
+            },
+        ),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -183,7 +186,11 @@ async fn direct(
 ) -> Json {
     let schema = rusuna::Schema::from_sdl(sdl).unwrap();
     let fields = schema.compile(query, variables, None, session).unwrap();
-    Json::Object(rusuna_sqlx::execute(pool, &fields).await.unwrap())
+    Json::Object(
+        rusuna_server::postgres::execute(pool, &fields)
+            .await
+            .unwrap(),
+    )
 }
 
 async fn statement_calls(pool: &PgPool) -> (i64, i64) {
@@ -254,7 +261,9 @@ async fn subscriptions_send_changed_results_until_they_end() {
             &rusuna::Session::new("admin"),
         )
         .unwrap();
-    rusuna_sqlx::execute(&pool, &mutation).await.unwrap();
+    rusuna_server::postgres::execute(&pool, &mutation)
+        .await
+        .unwrap();
     let second = client.data("1").await;
     assert_eq!(
         second["article"][1],
@@ -488,7 +497,7 @@ async fn groups_follow_statements_roles_and_the_batch_size() {
     invalid.params = vec![rusuna::Value::Text("three".into())];
     assert!(matches!(
         subscriptions.subscribe("user", &invalid).await,
-        Err(rusuna_sqlx::Error::Parameter { index: 0, .. })
+        Err(rusuna_server::postgres::Error::Parameter { index: 0, .. })
     ));
     assert_eq!(subscriptions.stats().subscriptions, 104);
     drop(members);
@@ -540,7 +549,7 @@ async fn multiplexed_matches(
     for c in compiled {
         assert_eq!(c.sql, compiled[0].sql, "{name}");
         expected.push(sorted(
-            rusuna_sqlx::fetch(&mut conn, c).await.unwrap(),
+            rusuna_server::postgres::fetch(&mut conn, c).await.unwrap(),
             unordered,
         ));
     }
