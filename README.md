@@ -39,6 +39,8 @@ identifiers and permission conditions of the statements it emits.
 [leanfran](https://github.com/conao3/lean-leanfran) translates it to Rust, so you build
 the published crates without Lean.
 
+The name `rusuna` is a coined word echoing Hasura.
+
 ## Status
 
 rusuna loads a mapping schema from SDL and compiles GraphQL query, mutation and subscription
