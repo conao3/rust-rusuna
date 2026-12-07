@@ -8,7 +8,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     leanfran = {
-      url = "github:conao3/lean-leanfran/420a7dce66dda3cbfd03b884d453cb8de63a0fc6";
+      url = "github:conao3/lean-leanfran/a59b4f483e1bf7053f8391d978d5236a841c6939";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -24,6 +24,7 @@
         { pkgs, system, ... }:
         let
           leanfran = inputs.leanfran.packages.${system}.leanfran;
+          cargo-leanfran = inputs.leanfran.packages.${system}.cargo-leanfran;
         in
         {
           treefmt = {
@@ -43,6 +44,7 @@
               pkgs.gnumake
               pkgs.postgresql_17
               leanfran
+              cargo-leanfran
             ];
             LEANFRAN_CLI = "${leanfran}/bin/leanfran";
           };
@@ -56,6 +58,7 @@
               "rusuna-cli"
             ];
             doCheck = false;
+            dontCargoUseSystemLibs = true;
             LEANFRAN_OFFLINE = "1";
             meta.mainProgram = "rusuna";
             meta.license = pkgs.lib.licenses.asl20;
