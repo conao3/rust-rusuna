@@ -124,7 +124,7 @@ impl RestSource {
 
     pub fn header(mut self, name: &str, value: &str) -> Result<Self, Error> {
         let name = self.header_name(name)?;
-        let mut value = HeaderValue::from_str(value)
+        let mut value = HeaderValue::from_bytes(value.as_bytes())
             .map_err(|_| source_error(&self.name, "invalid fixed header value"))?;
         value.set_sensitive(true);
         self.fixed_headers.insert(name, value);
@@ -134,7 +134,8 @@ impl RestSource {
     pub fn session_header(mut self, name: &str, template: &str) -> Result<Self, Error> {
         let name = self.header_name(name)?;
         let invalid = |message| source_error(&self.name, message);
-        HeaderValue::from_str(template).map_err(|_| invalid("invalid session header template"))?;
+        HeaderValue::from_bytes(template.as_bytes())
+            .map_err(|_| invalid("invalid session header template"))?;
         let template = Template::parse(template).map_err(invalid)?;
         if template
             .0
@@ -208,7 +209,7 @@ impl RestSource {
                 continue;
             }
             let value = render(template, |_| Ok(Json::Null), session, Render::Header)?;
-            let mut value = HeaderValue::from_str(&value[0])
+            let mut value = HeaderValue::from_bytes(value[0].as_bytes())
                 .map_err(|_| invalid("invalid session header value"))?;
             value.set_sensitive(true);
             headers.insert(name.clone(), value);

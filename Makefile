@@ -5,9 +5,10 @@ check:
 	cargo test -p rusuna-server --no-default-features --features axum --test countryinfo --test pokeapi --test rest_only
 	cargo clippy --workspace --all-targets --features rusuna-http-tests/events -- -D warnings
 	cargo clippy --all-targets --manifest-path bench/Cargo.toml -- -D warnings
-	lake -d lean build --wfail
-	git diff --exit-code -- .leanfran lean
-	test -z "$$(git ls-files --others --exclude-standard -- .leanfran lean)"
+	leanfran --lang rust sync
+	lake -d .leanfran/rust/workspace build LeanRustEmbed --wfail
+	git diff --exit-code -- .leanfran leanfran.manifest.json
+	test -z "$$(git ls-files --others --exclude-standard -- .leanfran leanfran.manifest.json)"
 	tools/with-postgres.sh tests/fixtures/schema.sql tests/fixtures/seed.sql -- cargo test --workspace --features rusuna-http-tests/events
 
 .PHONY: check-server-features
@@ -18,6 +19,7 @@ check-server-features:
 
 .PHONY: audit
 audit:
+	leanfran --lang rust sync
 	lake -d audit build --wfail
 
 .PHONY: bench
@@ -26,6 +28,7 @@ bench:
 
 .PHONY: survey
 survey:
+	leanfran --lang rust sync
 	lake -d audit build Survey
 
 .PHONY: format

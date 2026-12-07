@@ -1,7 +1,7 @@
 # rusuna development
 
 Rust edition 2024, leanfran, flake-parts and treefmt-nix. Lean and Lake are fixed to
-4.35.0, leanfran to the revision in `flake.nix` and the crates `=0.14.0`. Keep code,
+4.35.0, leanfran to the revision in `flake.nix` and the crates `=0.16.0`. Keep code,
 tests, commit messages and documentation in English. Write code without comments,
 trailing spaces or alignment padding.
 
@@ -57,14 +57,15 @@ Release; don't push release tags by hand.
   `events/cron.rs` the five-field cron triggers (croner 5) and `events/webhook.rs` the
   webhooks. Every worker query takes the time from the injected `Clock`.
 - `crates/rusuna-server/src/http_client.rs` (private): `Client::post_json`, hyper 1 with
-  rustls on ring and the webpki roots, shared by event webhooks, remote schemas, and REST
+  rustls on aws-lc-rs and the webpki roots, shared by event webhooks, remote schemas, and REST
   and SOAP data sources.
 - `crates/rusuna-http-tests/`: unpublished; HTTP tests against the Hasura fixtures and
   the introspection comparison. Each test creates its own database.
 - Workspace dependencies and package metadata are in the root `Cargo.toml`
   (`[workspace.dependencies]`, `[workspace.package]`).
-- `lean/` and `.leanfran/cache/`: the extracted Lean and the generated Rust. A build in
-  the dev shell rewrites them when the block changes; commit them with the source.
+- `.leanfran/rust/cache/` and `leanfran.manifest.json`: the generated Rust and manifest. Run
+  `leanfran --lang rust sync` in the dev shell when the block changes and commit them with
+  the source; `.leanfran/rust/workspace/` holds the extracted Lean and is gitignored.
 - `audit/Audit/`: the leanassay audit, run locally with `make audit` after a change to the
   Lean code or its theorems. `audit/Survey/`: the tables of
   the functions outside the audit (`make survey`).
@@ -331,9 +332,9 @@ exercise them.
 and declaration theorems; the native query tests exercise them.
 
 When a proof is written, check it in a file of its own before building: wrap the
-definitions in `namespace model` and run `lean` on the file. A build that fails in Lean
-leaves `lean/` behind the source; delete `lean/LeanRustGen` and `.leanfran` and build
-again.
+definitions in `namespace model` and run `lean` on the file. After editing `src/compiler.rs`,
+run `leanfran --lang rust sync` in the dev shell to refresh `.leanfran/rust/cache/` and
+`leanfran.manifest.json`.
 
 ## Write plans
 
@@ -478,7 +479,7 @@ are also tested in autocommit mode without a caller rollback.
   serves axum on `127.0.0.1:0`. `crates/rusuna-cli/tests/fixtures/events.sql` is the
   expected migration of `events.json`; rewrite it with `RUSUNA_UPDATE_EXPECTED=1`.
 - `cargo publish --workspace --locked --dry-run` packages and verifies both published
-  crates. A build of the `rusuna` package needs only `.leanfran/cache/`.
+  crates. A build of the `rusuna` package needs only `.leanfran/rust/cache/`.
 
 ## Speed
 

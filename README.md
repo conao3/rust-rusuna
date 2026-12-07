@@ -2026,11 +2026,11 @@ Each test that loads its own tables creates its own database in the cluster.
 
 `cargo publish --workspace --locked --dry-run` packages and verifies `rusuna` and
 `rusuna-server`. Publish `rusuna` first because `rusuna-server` depends on it at the
-workspace version. The `rusuna` package contains `src/` and `.leanfran/cache/`, the Rust
+workspace version. The `rusuna` package contains `src/` and `.leanfran/rust/cache/`, the Rust
 leanfran generated from the `lean!` block. Its build script copies the cached module and
 needs neither Lean nor Lake, so a crate that depends on the published `rusuna`
-([leanfran](https://crates.io/crates/leanfran) and `leanfran-build` 0.14.0 come from
-crates.io) builds with cargo and a C toolchain only. `lean/` isn't packaged; the cache
+([leanfran](https://crates.io/crates/leanfran) and `leanfran-build` 0.16.0 come from
+crates.io) builds with cargo and a C toolchain only. The generated Lean workspace isn't packaged; the cache
 key depends on the block and on the crate name, so a changed block needs a regenerated
 cache before packaging, which `make check` enforces.
 

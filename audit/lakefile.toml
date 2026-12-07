@@ -10,8 +10,8 @@ name = "Survey"
 globs = ["Survey.+"]
 
 [[require]]
-name = "rusuna"
-path = "../lean"
+name = "leanfran-rust-workspace"
+path = "../.leanfran/rust/workspace"
 
 [[require]]
 name = "assay"

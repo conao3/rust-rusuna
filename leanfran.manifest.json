@@ -1,0 +1,20 @@
+{
+  "format": "leanfran-manifest",
+  "version": 1,
+  "languages": {
+    "rust": {
+      "compiler": "8/4.35.0",
+      "require": [],
+      "inputs": "",
+      "blocks": [
+        {
+          "name": "rusuna::compiler::model",
+          "source": "src/compiler.rs",
+          "hash": "45655c97aea4ff9432d309e3f9fca1a68642bbe5ea7418c7f7e1a09e212b2669",
+          "files": [".leanfran/rust/cache/45655c97aea4ff9432d309e3f9fca1a68642bbe5ea7418c7f7e1a09e212b2669.rs"]
+        }
+      ],
+      "files": []
+    }
+  }
+}
