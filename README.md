@@ -534,17 +534,17 @@ transaction the caller holds, and returns its JSON value (`null` for an absent r
 
 Parameters take the types PostgreSQL infers for them: `fetch` prepares the statement
 (sqlx caches it per connection), reads the parameter types and encodes each `Value` for
-its type. `Int` binds to `int2`, `int4` (both range checked), `int8`, `float4` and
-`float8`; `Float` to `float4` and `float8`; `Bool` to `bool`; `Text` to `text`,
-`varchar`, `bpchar` and `name`, and to `timestamptz` (RFC 3339, or
-`YYYY-MM-DD HH:MM[:SS[.f]]` with a `±HH[:MM]` offset), `timestamp` (the same without an
-offset) and `date` (`YYYY-MM-DD`). `Null` binds to any type. Other combinations are
+its type. `Int` binds to `int2`, `int4` (both range checked), `int8`, `float4`,
+`float8` and `numeric`; `Float` to `float4`, `float8` and `numeric`; `Bool` to `bool`;
+`Text` to `text`, `varchar`, `bpchar` and `name`, and to `uuid`, `timestamptz` (RFC 3339,
+or `YYYY-MM-DD HH:MM[:SS[.f]]` with a `±HH[:MM]` offset), `timestamp` (the same without
+an offset) and `date` (`YYYY-MM-DD`). `Null` binds to any type. Other combinations are
 `Error::Parameter` before the statement runs.
 
 `rusuna_server::postgres::Error` is `PermissionCheck` for a violated insert or update check
-(`rusuna::is_permission_check_error`), `Parameter { index, message }` and
-`Database(sqlx::Error)`. `PermissionCheck` displays Hasura's message,
-`PERMISSION_CHECK_MESSAGE`.
+(`rusuna::is_permission_check_error`), `Parameter { index, message }`, `Statement(String)`
+for a statement that cannot be multiplexed and `Database(sqlx::Error)`. `PermissionCheck`
+displays Hasura's message, `PERMISSION_CHECK_MESSAGE`.
 
 ## async-graphql schema
 
@@ -1516,7 +1516,7 @@ events stay.
 
 `CronTrigger::new(name, expression, payload)` takes a five-field expression (minute,
 hour, day of month, month, day of week), evaluated in UTC with
-[croner](https://docs.rs/croner/4.0.3/croner/) 4.0.3. A seconds field and a year field
+[croner](https://docs.rs/croner/5.0.1/croner/) 5.0.1. A seconds field and a year field
 are rejected. A cron trigger needs a handler or webhook of the same name.
 
 On each poll a worker inserts the occurrences that are due since its last poll as
@@ -2015,7 +2015,7 @@ nix develop --command make check
 nix build
 ```
 
-`make check` checks the server feature combinations and runs the HTTP data-source integration tests with only the `axum` feature requested. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d lean build --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
+`make check` checks the server feature combinations and runs the HTTP data-source integration tests with only the `axum` feature requested. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d .leanfran/rust/workspace build LeanRustEmbed --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
 
 `make audit` runs the leanassay audit of the theorems. Run it after a change to the Lean code or its theorems. `make bench` runs the
 measurement above, `make survey` prints the leanassay tables of the functions outside the
