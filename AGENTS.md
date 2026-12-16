@@ -181,7 +181,7 @@ is refuted, when a broken version satisfies every theorem but changes the output
 hole), or when no input satisfies a theorem's hypotheses.
 
 The audit covers forty-two functions: 266 broken versions, 194 refuted, 11 with the same output
-on every input tried, 61 that do not typecheck, no hole, no untested version and no timeout.
+on every input tried, 61 stillborn (fail to typecheck or raise an error when run), no hole, no untested version and no timeout.
 
 - Properties: `quoteChars` and `quoteStringChars` (`unquote_quote`, `unquote_quoteChars`: reading a quoted name
   back gives the name; `unquote_quoteString` and `unquote_quoteStringChars` do the
@@ -320,10 +320,7 @@ Manual mutation checks supplement automatic generation. Replacing the inserted
 `appendCondition_exact`, `addPermission_condition` and `addPermission_values` fail. Calling `roleCondition` with `{ session with role := "other" }`
 inside `addPermission` fails `addPermission_condition` and `addPermission_values`. The pinned mutator does not generate
 that role substitution; record the automatic table separately from these manual failures.
-Earlier manual checks recorded in commit `1fe806c` made `condToks` emit a text value
-and made `resolveScan` read another SQL schema; the erasure and raw declaration proofs
-failed respectively. Those two historical mutations were not rerun for this change.
-The new final validator can reject a corrupted scan before successful resolution.
+The final validator can reject a corrupted scan before successful resolution.
 Removing the column filter from `visibleSchema` fails `columnPermitted_origin`,
 which derives original-table and original-permission witnesses for `resolve_columns`.
 Manual proof failures are not extra automatic mutation kills.

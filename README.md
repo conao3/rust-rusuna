@@ -1863,7 +1863,7 @@ A manual mutation failed both the insertion and parameter-preservation proofs.
 The survey uses 1000 samples and a 30-second deadline per mutation. Timeouts are
 unresolved and depend on machine load. Equivalent means equal outputs on the sampled
 inputs; untested means an output comparison couldn't be performed. Stillborn
-mutations don't typecheck. The holes concern SQL text, acceptance rules and the
+mutations fail to typecheck or raise an error when run. The holes concern SQL text, acceptance rules and the
 parameters of write statements, which are outside the properties proved above; the
 tests cover these by example.
 
