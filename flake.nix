@@ -11,6 +11,10 @@
       url = "github:conao3/lean-leanfran/a59b4f483e1bf7053f8391d978d5236a841c6939";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    leankeel = {
+      url = "github:conao3/rust-leankeel/a5815bf6a1432902444e14514e26b9421ea0a1f0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
   outputs =
     inputs:
@@ -45,6 +49,7 @@
               pkgs.postgresql_17
               leanfran
               cargo-leanfran
+              inputs.leankeel.packages.${system}.default
             ];
             LEANFRAN_CLI = "${leanfran}/bin/leanfran";
           };

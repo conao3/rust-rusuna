@@ -2025,7 +2025,7 @@ nix develop --command make check
 nix build
 ```
 
-`make check` checks the server feature combinations and runs the HTTP data-source integration tests with only the `axum` feature requested. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d .leanfran/rust/workspace build LeanRustEmbed --wfail`), checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
+`make check` checks the server feature combinations and runs the HTTP data-source integration tests with only the `axum` feature requested. It also checks formatting, runs Clippy, checks the Lean proofs (`lake -d .leanfran/rust/workspace build LeanRustEmbed --wfail`), runs leankeel on the extracted Lean modules using `leankeel.toml`, checks that generated files match the source, and runs the workspace tests with a throwaway PostgreSQL 17 cluster.
 
 `make audit` runs the leanassay audit of the theorems. Run it after a change to the Lean code or its theorems. `make bench` runs the
 measurement above, `make survey` prints the leanassay tables of the functions outside the

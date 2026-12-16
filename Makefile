@@ -7,6 +7,7 @@ check:
 	cargo clippy --all-targets --manifest-path bench/Cargo.toml -- -D warnings
 	leanfran --lang rust sync
 	lake -d .leanfran/rust/workspace build LeanRustEmbed --wfail
+	leankeel --output text source check-source --config leankeel.toml --paths .leanfran/rust/workspace/LeanRustGen/Embed
 	git diff --exit-code -- .leanfran leanfran.manifest.json
 	test -z "$$(git ls-files --others --exclude-standard -- .leanfran leanfran.manifest.json)"
 	tools/with-postgres.sh tests/fixtures/schema.sql tests/fixtures/seed.sql -- cargo test --workspace --features rusuna-http-tests/events

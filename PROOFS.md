@@ -615,8 +615,8 @@ is an instance of `slots_numbered`. These supporting statements are not counted 
 
 ## Mutation audit
 
-The strict audit targets forty-two functions: 266 mutations, 182 killed, zero holes,
-23 equivalent on sampled inputs, zero untested, zero timed out and 61 stillborn.
+The strict audit targets forty-two functions: 266 mutations, 194 killed, zero holes,
+11 equivalent on sampled inputs, zero untested, zero timed out and 61 stillborn.
 `make survey` reports the functions outside the strict audit:
 
 | Group | Functions | Mutations | Killed | Holes | Equivalent on sampled inputs | Untested | Timed out | Stillborn |

@@ -11,6 +11,9 @@ requests, in parallel jobs. Keep action version tags in `.github/workflows/ci.ym
 with `gh actions-lock --no-interactive`, verify with `gh actions-lock --verify`, and
 commit the workflow and `actions.lock` together.
 
+`make check` builds the extracted Lean with `--wfail` and runs leankeel on the
+embedded modules using the proof-hygiene rules in `leankeel.toml`.
+
 Release with `gh workflow run release.yml --ref master -f version_bump=patch` (`minor` when
 the public types gain fields or variants). The workflow bumps the version, verifies the crates, pushes the
 version commit and the `v<version>` tag, publishes both crates, and creates the GitHub
