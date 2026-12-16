@@ -11440,10 +11440,10 @@ _ => rt::lean_internal_panic_unreachable(),
                             }
                         }
                         _ => {
-                            __frame.transfer(x_43);
-                            rt::lean_dec_ref(x_43);
                             __frame.transfer(x_1);
                             rt::lean_dec_ref(x_1);
+                            __frame.transfer(x_43);
+                            rt::lean_dec_ref(x_43);
                             __frame.transfer(x_2);
                             rt::lean_dec_ref(x_2);
                             x_69 = 0u8;
@@ -52671,8 +52671,8 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
     let mut x_246: u8 = 0;
     let mut x_247: Obj = rt::lean_box(0);
     let mut x_249: Obj = rt::lean_box(0);
-    let mut x_250: Obj = rt::lean_box(0);
-    let mut x_251: u8 = 0;
+    let mut x_250: u8 = 0;
+    let mut x_251: Obj = rt::lean_box(0);
     let mut x_252: Obj = rt::lean_box(0);
     let mut x_253: Obj = rt::lean_box(0);
     let mut x_254: Obj = rt::lean_box(0);
@@ -53010,9 +53010,9 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                 rt::check_pending_panic();
                 __frame.transfer(x_27);
                 rt::lean_dec(x_27);
-                __frame.transfer(x_38);
-                __frame.transfer(x_43);
-                x_46 = l_List_appendTR___redArg(x_38, x_43);
+                __frame.transfer(x_42);
+                __frame.transfer(x_41);
+                x_46 = l_List_appendTR___redArg(x_42, x_41);
                 __frame.own(x_46, 1);
                 rt::check_pending_panic();
                 x_47 = rt::lean_box(0);
@@ -53023,11 +53023,11 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                 __frame.transfer(x_44);
                 __frame.transfer(x_45);
                 __frame.transfer(x_40);
-                __frame.transfer(x_41);
-                __frame.transfer(x_46);
                 __frame.transfer(x_39);
+                __frame.transfer(x_46);
+                __frame.transfer(x_38);
                 __frame.transfer(x_47);
-                __frame.transfer(x_42);
+                __frame.transfer(x_43);
                 x_48 = rt::lean_alloc_ctor(0, 11, 0 * core::mem::size_of::<usize>() as u32 + 2);
                 rt::lean_ctor_set(x_48, 0, x_31);
                 rt::lean_ctor_set(x_48, 1, x_32);
@@ -53035,11 +53035,11 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                 rt::lean_ctor_set(x_48, 3, x_44);
                 rt::lean_ctor_set(x_48, 4, x_45);
                 rt::lean_ctor_set(x_48, 5, x_40);
-                rt::lean_ctor_set(x_48, 6, x_41);
+                rt::lean_ctor_set(x_48, 6, x_39);
                 rt::lean_ctor_set(x_48, 7, x_46);
-                rt::lean_ctor_set(x_48, 8, x_39);
+                rt::lean_ctor_set(x_48, 8, x_38);
                 rt::lean_ctor_set(x_48, 9, x_47);
-                rt::lean_ctor_set(x_48, 10, x_42);
+                rt::lean_ctor_set(x_48, 10, x_43);
                 __frame.own(x_48, 1);
                 rt::lean_ctor_set_uint8(x_48, 11 * core::mem::size_of::<usize>() as u32 + 0, x_12);
                 rt::lean_ctor_set_uint8(x_48, 11 * core::mem::size_of::<usize>() as u32 + 1, x_13);
@@ -53222,12 +53222,12 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                     x_79 = l_model_sourceLex___closed__0();
                     rt::check_pending_panic();
                     {
-                        let t_0 = x_73;
-                        let t_1 = x_72;
-                        let t_2 = x_74;
+                        let t_0 = x_72;
+                        let t_1 = x_74;
+                        let t_2 = x_73;
                         let t_3 = x_78;
-                        let t_4 = x_75;
-                        let t_5 = x_76;
+                        let t_4 = x_76;
+                        let t_5 = x_75;
                         let t_6 = x_77;
                         let t_7 = x_79;
                         x_37 = t_0;
@@ -53248,12 +53248,12 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                     rt::lean_inc_ref(x_81);
                     __frame.own(x_81, 1);
                     {
-                        let t_0 = x_73;
-                        let t_1 = x_72;
-                        let t_2 = x_74;
+                        let t_0 = x_72;
+                        let t_1 = x_74;
+                        let t_2 = x_73;
                         let t_3 = x_78;
-                        let t_4 = x_75;
-                        let t_5 = x_76;
+                        let t_4 = x_76;
+                        let t_5 = x_75;
                         let t_6 = x_77;
                         let t_7 = x_81;
                         x_37 = t_0;
@@ -53275,12 +53275,12 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                     x_89 = rt::lean_box(0);
                     __frame.own(x_89, 1);
                     {
-                        let t_0 = x_84;
-                        let t_1 = x_83;
-                        let t_2 = x_85;
-                        let t_3 = x_86;
-                        let t_4 = x_88;
-                        let t_5 = x_87;
+                        let t_0 = x_83;
+                        let t_1 = x_85;
+                        let t_2 = x_84;
+                        let t_3 = x_87;
+                        let t_4 = x_86;
+                        let t_5 = x_88;
                         let t_6 = x_89;
                         x_72 = t_0;
                         x_73 = t_1;
@@ -53351,9 +53351,9 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                         __frame.transfer(x_86);
                         rt::lean_dec(x_86);
                         __frame.transfer(x_85);
-                        rt::lean_dec_ref(x_85);
+                        rt::lean_dec(x_85);
                         __frame.transfer(x_84);
-                        rt::lean_dec(x_84);
+                        rt::lean_dec_ref(x_84);
                         __frame.transfer(x_83);
                         rt::lean_dec(x_83);
                         __frame.transfer(x_33);
@@ -53466,12 +53466,12 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
             }
             14 => {
                 {
-                    let t_0 = x_84;
-                    let t_1 = x_83;
-                    let t_2 = x_85;
-                    let t_3 = x_86;
-                    let t_4 = x_88;
-                    let t_5 = x_87;
+                    let t_0 = x_83;
+                    let t_1 = x_85;
+                    let t_2 = x_84;
+                    let t_3 = x_87;
+                    let t_4 = x_86;
+                    let t_5 = x_88;
                     let t_6 = x_105;
                     x_72 = t_0;
                     x_73 = t_1;
@@ -53614,11 +53614,11 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                                     __frame.transfer(x_119);
                                     rt::lean_dec_ref(x_119);
                                     {
-                                        let t_0 = x_110;
-                                        let t_1 = x_109;
-                                        let t_2 = x_113;
-                                        let t_3 = x_111;
-                                        let t_4 = x_112;
+                                        let t_0 = x_109;
+                                        let t_1 = x_113;
+                                        let t_2 = x_110;
+                                        let t_3 = x_112;
+                                        let t_4 = x_111;
                                         let t_5 = x_128;
                                         x_83 = t_0;
                                         x_84 = t_1;
@@ -53729,11 +53729,11 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                                     rt::lean_ctor_set(x_141, 1, x_114);
                                     __frame.own(x_141, 1);
                                     {
-                                        let t_0 = x_110;
-                                        let t_1 = x_109;
-                                        let t_2 = x_113;
-                                        let t_3 = x_111;
-                                        let t_4 = x_112;
+                                        let t_0 = x_109;
+                                        let t_1 = x_113;
+                                        let t_2 = x_110;
+                                        let t_3 = x_112;
+                                        let t_4 = x_111;
                                         let t_5 = x_141;
                                         x_83 = t_0;
                                         x_84 = t_1;
@@ -54096,10 +54096,10 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                                         __frame.transfer(x_175);
                                         rt::lean_dec_ref(x_175);
                                         {
-                                            let t_0 = x_151;
-                                            let t_1 = x_150;
-                                            let t_2 = x_152;
-                                            let t_3 = x_153;
+                                            let t_0 = x_150;
+                                            let t_1 = x_151;
+                                            let t_2 = x_153;
+                                            let t_3 = x_152;
                                             let t_4 = x_184;
                                             x_109 = t_0;
                                             x_110 = t_1;
@@ -54115,10 +54115,10 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                             }
                             1 => {
                                 {
-                                    let t_0 = x_151;
-                                    let t_1 = x_150;
-                                    let t_2 = x_152;
-                                    let t_3 = x_153;
+                                    let t_0 = x_150;
+                                    let t_1 = x_151;
+                                    let t_2 = x_153;
+                                    let t_3 = x_152;
                                     let t_4 = x_165;
                                     x_109 = t_0;
                                     x_110 = t_1;
@@ -54324,9 +54324,9 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                                     rt::lean_dec_ref(x_202);
                                     {
                                         let t_0 = x_187;
-                                        let t_1 = x_201;
-                                        let t_2 = x_188;
-                                        let t_3 = x_211;
+                                        let t_1 = x_188;
+                                        let t_2 = x_211;
+                                        let t_3 = x_201;
                                         let t_4 = x_19;
                                         x_150 = t_0;
                                         x_151 = t_1;
@@ -54546,9 +54546,9 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
             34 => {
                 {
                     let t_0 = x_187;
-                    let t_1 = x_201;
-                    let t_2 = x_188;
-                    let t_3 = x_212;
+                    let t_1 = x_188;
+                    let t_2 = x_212;
+                    let t_3 = x_201;
                     let t_4 = x_224;
                     x_150 = t_0;
                     x_151 = t_1;
@@ -54563,28 +54563,28 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                 0 => {
                     x_231 = rt::lean_unsigned_to_nat(1000u32);
                     __frame.own(x_231, 1);
-                    x_232 = l_List_lengthTR___redArg(x_228);
+                    x_232 = l_List_lengthTR___redArg(x_229);
                     __frame.own(x_232, 1);
                     rt::check_pending_panic();
-                    __frame.transfer(x_228);
-                    rt::lean_dec(x_228);
+                    __frame.transfer(x_229);
+                    rt::lean_dec(x_229);
                     x_233 = rt::lean_nat_dec_lt(x_231, x_232);
                     rt::check_pending_panic();
                     __frame.transfer(x_232);
                     rt::lean_dec(x_232);
                     match x_233 as u32 {
                         0 => {
-                            rt::lean_inc(x_229);
-                            __frame.own(x_229, 1);
-                            __frame.transfer(x_229);
+                            rt::lean_inc(x_228);
+                            __frame.own(x_228, 1);
+                            __frame.transfer(x_228);
                             __frame.transfer(x_16);
-                            x_234 = l_model_resolveWriteRows(x_27, x_229, x_16);
+                            x_234 = l_model_resolveWriteRows(x_27, x_228, x_16);
                             __frame.own(x_234, 1);
                             rt::check_pending_panic();
                             match rt::lean_obj_tag(x_234) {
                                 0 => {
-                                    __frame.transfer(x_229);
-                                    rt::lean_dec(x_229);
+                                    __frame.transfer(x_228);
+                                    rt::lean_dec(x_228);
                                     __frame.transfer(x_227);
                                     rt::lean_dec(x_227);
                                     __frame.transfer(x_33);
@@ -54664,8 +54664,8 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                                     rt::lean_dec(x_244);
                                     match x_246 as u32 {
                                         0 => {
-                                            __frame.transfer(x_229);
-                                            rt::lean_dec(x_229);
+                                            __frame.transfer(x_228);
+                                            rt::lean_dec(x_228);
                                             x_247 = rt::lean_box(0);
                                             __frame.own(x_247, 1);
                                             {
@@ -54686,7 +54686,7 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                                                 let t_0 = x_227;
                                                 let t_1 = x_243;
                                                 let t_2 = x_233;
-                                                let t_3 = x_229;
+                                                let t_3 = x_228;
                                                 x_187 = t_0;
                                                 x_188 = t_1;
                                                 x_189 = t_2;
@@ -54702,8 +54702,8 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                             }
                         }
                         1 => {
-                            __frame.transfer(x_229);
-                            rt::lean_dec(x_229);
+                            __frame.transfer(x_228);
+                            rt::lean_dec(x_228);
                             __frame.transfer(x_227);
                             rt::lean_dec(x_227);
                             __frame.transfer(x_33);
@@ -54837,9 +54837,9 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                 match x_256 as u32 {
                     0 => {
                         {
-                            let t_0 = x_250;
-                            let t_1 = x_249;
-                            let t_2 = x_252;
+                            let t_0 = x_249;
+                            let t_1 = x_252;
+                            let t_2 = x_251;
                             let t_3 = x_21;
                             x_227 = t_0;
                             x_228 = t_1;
@@ -54860,9 +54860,9 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                         __frame.transfer(x_258);
                         rt::lean_dec(x_258);
                         {
-                            let t_0 = x_250;
-                            let t_1 = x_249;
-                            let t_2 = x_252;
+                            let t_0 = x_249;
+                            let t_1 = x_252;
+                            let t_2 = x_251;
                             let t_3 = x_259;
                             x_227 = t_0;
                             x_228 = t_1;
@@ -54904,9 +54904,9 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                         x_266 = rt::lean_box(0);
                         __frame.own(x_266, 1);
                         {
-                            let t_0 = x_265;
-                            let t_1 = x_261;
-                            let t_2 = x_146;
+                            let t_0 = x_261;
+                            let t_1 = x_146;
+                            let t_2 = x_265;
                             let t_3 = x_266;
                             x_249 = t_0;
                             x_250 = t_1;
@@ -55070,9 +55070,9 @@ pub(crate) unsafe fn l_model_resolveWriteRaw(
                                         __frame.transfer(x_288);
                                         rt::lean_dec_ref(x_288);
                                         {
-                                            let t_0 = x_265;
-                                            let t_1 = x_261;
-                                            let t_2 = x_146;
+                                            let t_0 = x_261;
+                                            let t_1 = x_146;
+                                            let t_2 = x_265;
                                             let t_3 = x_297;
                                             x_249 = t_0;
                                             x_250 = t_1;
@@ -56933,8 +56933,8 @@ pub(crate) unsafe fn l_model_resolveConflict(
     let mut x_72: Obj = rt::lean_box(0);
     let mut x_73: Obj = rt::lean_box(0);
     let mut x_74: u8 = 0;
-    let mut x_76: Obj = rt::lean_box(0);
-    let mut x_77: u8 = 0;
+    let mut x_76: u8 = 0;
+    let mut x_77: Obj = rt::lean_box(0);
     let mut x_78: Obj = rt::lean_box(0);
     let mut x_79: Obj = rt::lean_box(0);
     let mut x_80: Obj = rt::lean_box(0);
@@ -56978,8 +56978,8 @@ pub(crate) unsafe fn l_model_resolveConflict(
     let mut x_128: u8 = 0;
     let mut x_129: Obj = rt::lean_box(0);
     let mut x_130: u8 = 0;
-    let mut x_132: u8 = 0;
-    let mut x_133: Obj = rt::lean_box(0);
+    let mut x_132: Obj = rt::lean_box(0);
+    let mut x_133: u8 = 0;
     let mut x_134: Obj = rt::lean_box(0);
     let mut x_135: u8 = 0;
     let mut x_137: Obj = rt::lean_box(0);
@@ -57224,7 +57224,7 @@ pub(crate) unsafe fn l_model_resolveConflict(
                     _ => rt::lean_internal_panic_unreachable(),
                 }
             }
-            3 => match rt::lean_obj_tag(x_29) {
+            3 => match rt::lean_obj_tag(x_30) {
                 0 => {
                     __frame.transfer(x_3);
                     rt::lean_dec_ref(x_3);
@@ -57235,13 +57235,13 @@ pub(crate) unsafe fn l_model_resolveConflict(
                     __frame.transfer(x_18);
                     __frame.transfer(x_27);
                     __frame.transfer(x_31);
-                    __frame.transfer(x_30);
+                    __frame.transfer(x_29);
                     __frame.transfer(x_32);
                     x_33 = rt::lean_alloc_ctor(0, 5, 0 * core::mem::size_of::<usize>() as u32 + 0);
                     rt::lean_ctor_set(x_33, 0, x_18);
                     rt::lean_ctor_set(x_33, 1, x_27);
                     rt::lean_ctor_set(x_33, 2, x_31);
-                    rt::lean_ctor_set(x_33, 3, x_30);
+                    rt::lean_ctor_set(x_33, 3, x_29);
                     rt::lean_ctor_set(x_33, 4, x_32);
                     __frame.own(x_33, 1);
                     match x_16 as u32 {
@@ -57277,11 +57277,11 @@ pub(crate) unsafe fn l_model_resolveConflict(
                 1 => {
                     __frame.transfer(x_15);
                     rt::lean_del_object(x_15);
-                    x_37 = rt::lean_ctor_get(x_29, 0);
+                    x_37 = rt::lean_ctor_get(x_30, 0);
                     rt::lean_inc(x_37);
                     __frame.own(x_37, 1);
-                    __frame.transfer(x_29);
-                    rt::lean_dec_ref(x_29);
+                    __frame.transfer(x_30);
+                    rt::lean_dec_ref(x_30);
                     __frame.transfer(x_37);
                     x_38 = l_model_writePolicy(x_1, x_3, x_37);
                     __frame.own(x_38, 1);
@@ -57294,8 +57294,8 @@ pub(crate) unsafe fn l_model_resolveConflict(
                         0 => {
                             __frame.transfer(x_31);
                             rt::lean_dec(x_31);
-                            __frame.transfer(x_30);
-                            rt::lean_dec_ref(x_30);
+                            __frame.transfer(x_29);
+                            rt::lean_dec_ref(x_29);
                             __frame.transfer(x_27);
                             rt::lean_dec(x_27);
                             __frame.transfer(x_18);
@@ -57409,9 +57409,9 @@ pub(crate) unsafe fn l_model_resolveConflict(
                 __frame.transfer(x_47);
                 rt::lean_dec(x_47);
                 x_53 = 1u8;
-                __frame.transfer(x_30);
+                __frame.transfer(x_29);
                 __frame.transfer(x_51);
-                x_54 = l_model_applyWriteCondition(x_53, x_30, x_51);
+                x_54 = l_model_applyWriteCondition(x_53, x_29, x_51);
                 __frame.own(x_54, 1);
                 rt::check_pending_panic();
                 __frame.transfer(x_52);
@@ -57462,27 +57462,27 @@ pub(crate) unsafe fn l_model_resolveConflict(
                 return x_58;
             }
             9 => {
-                x_66 = l_List_isEmpty___redArg(x_62);
+                x_66 = l_List_isEmpty___redArg(x_63);
                 rt::check_pending_panic();
                 match x_66 as u32 {
                     0 => {
                         x_67 = rt::lean_box(0);
                         __frame.own(x_67, 1);
-                        __frame.transfer(x_62);
+                        __frame.transfer(x_63);
                         __frame.transfer(x_67);
                         x_68 = l_List_mapTR_loop___at___00model_resolveConflict_spec__1(
-                            x_23, x_62, x_67,
+                            x_23, x_63, x_67,
                         );
                         __frame.own(x_68, 1);
                         rt::check_pending_panic();
                         __frame.transfer(x_68);
-                        __frame.transfer(x_63);
-                        x_69 = l_List_appendTR___redArg(x_68, x_63);
+                        __frame.transfer(x_62);
+                        x_69 = l_List_appendTR___redArg(x_68, x_62);
                         __frame.own(x_69, 1);
                         rt::check_pending_panic();
                         {
-                            let t_0 = x_64;
-                            let t_1 = x_65;
+                            let t_0 = x_65;
+                            let t_1 = x_64;
                             let t_2 = x_69;
                             x_29 = t_0;
                             x_30 = t_1;
@@ -57499,8 +57499,8 @@ pub(crate) unsafe fn l_model_resolveConflict(
                         x_70 = rt::lean_box(0);
                         __frame.own(x_70, 1);
                         {
-                            let t_0 = x_64;
-                            let t_1 = x_65;
+                            let t_0 = x_65;
+                            let t_1 = x_64;
                             let t_2 = x_70;
                             x_29 = t_0;
                             x_30 = t_1;
@@ -57514,15 +57514,15 @@ pub(crate) unsafe fn l_model_resolveConflict(
             }
             10 => {
                 __frame.transfer(x_72);
-                x_79 = l_model_resolveAssignments(x_4, x_77, x_72);
+                x_79 = l_model_resolveAssignments(x_4, x_76, x_72);
                 __frame.own(x_79, 1);
                 rt::check_pending_panic();
                 match rt::lean_obj_tag(x_79) {
                     0 => {
                         __frame.transfer(x_78);
                         rt::lean_dec(x_78);
-                        __frame.transfer(x_76);
-                        rt::lean_dec(x_76);
+                        __frame.transfer(x_77);
+                        rt::lean_dec(x_77);
                         __frame.transfer(x_27);
                         rt::lean_dec(x_27);
                         __frame.transfer(x_21);
@@ -57574,15 +57574,15 @@ pub(crate) unsafe fn l_model_resolveConflict(
                         __frame.transfer(x_79);
                         rt::lean_dec_ref(x_79);
                         __frame.transfer(x_78);
-                        x_89 = l_model_resolveAssignments(x_4, x_77, x_78);
+                        x_89 = l_model_resolveAssignments(x_4, x_76, x_78);
                         __frame.own(x_89, 1);
                         rt::check_pending_panic();
                         match rt::lean_obj_tag(x_89) {
                             0 => {
                                 __frame.transfer(x_88);
                                 rt::lean_dec(x_88);
-                                __frame.transfer(x_76);
-                                rt::lean_dec(x_76);
+                                __frame.transfer(x_77);
+                                rt::lean_dec(x_77);
                                 __frame.transfer(x_27);
                                 rt::lean_dec(x_27);
                                 __frame.transfer(x_21);
@@ -57652,8 +57652,8 @@ pub(crate) unsafe fn l_model_resolveConflict(
                                         rt::lean_dec(x_98);
                                         __frame.transfer(x_88);
                                         rt::lean_dec(x_88);
-                                        __frame.transfer(x_76);
-                                        rt::lean_dec(x_76);
+                                        __frame.transfer(x_77);
+                                        rt::lean_dec(x_77);
                                         __frame.transfer(x_27);
                                         rt::lean_dec(x_27);
                                         __frame.transfer(x_18);
@@ -57849,8 +57849,8 @@ pub(crate) unsafe fn l_model_resolveConflict(
                         rt::lean_dec(x_98);
                         __frame.transfer(x_88);
                         rt::lean_dec(x_88);
-                        __frame.transfer(x_76);
-                        rt::lean_dec(x_76);
+                        __frame.transfer(x_77);
+                        rt::lean_dec(x_77);
                         __frame.transfer(x_27);
                         rt::lean_dec(x_27);
                         __frame.transfer(x_18);
@@ -57914,8 +57914,8 @@ pub(crate) unsafe fn l_model_resolveConflict(
                                         rt::lean_dec(x_98);
                                         __frame.transfer(x_88);
                                         rt::lean_dec(x_88);
-                                        __frame.transfer(x_76);
-                                        rt::lean_dec(x_76);
+                                        __frame.transfer(x_77);
+                                        rt::lean_dec(x_77);
                                         __frame.transfer(x_27);
                                         rt::lean_dec(x_27);
                                         __frame.transfer(x_18);
@@ -57965,9 +57965,9 @@ pub(crate) unsafe fn l_model_resolveConflict(
                                         __frame.transfer(x_120);
                                         rt::lean_dec_ref(x_120);
                                         {
-                                            let t_0 = x_88;
-                                            let t_1 = x_98;
-                                            let t_2 = x_76;
+                                            let t_0 = x_98;
+                                            let t_1 = x_88;
+                                            let t_2 = x_77;
                                             let t_3 = x_129;
                                             x_62 = t_0;
                                             x_63 = t_1;
@@ -57982,9 +57982,9 @@ pub(crate) unsafe fn l_model_resolveConflict(
                             }
                             1 => {
                                 {
-                                    let t_0 = x_88;
-                                    let t_1 = x_98;
-                                    let t_2 = x_76;
+                                    let t_0 = x_98;
+                                    let t_1 = x_88;
+                                    let t_2 = x_77;
                                     let t_3 = x_109;
                                     x_62 = t_0;
                                     x_63 = t_1;
@@ -58032,17 +58032,17 @@ pub(crate) unsafe fn l_model_resolveConflict(
                 return x_126;
             }
             21 => {
-                rt::lean_inc_ref(x_134);
-                __frame.own(x_134, 1);
-                __frame.transfer(x_134);
-                x_135 = l_List_all___at___00model_userWritesAllowed_spec__1(x_134, x_72);
+                rt::lean_inc_ref(x_132);
+                __frame.own(x_132, 1);
+                __frame.transfer(x_132);
+                x_135 = l_List_all___at___00model_userWritesAllowed_spec__1(x_132, x_72);
                 rt::check_pending_panic();
                 match x_135 as u32 {
                     0 => {
                         __frame.transfer(x_134);
-                        rt::lean_dec_ref(x_134);
-                        __frame.transfer(x_133);
-                        rt::lean_dec(x_133);
+                        rt::lean_dec(x_134);
+                        __frame.transfer(x_132);
+                        rt::lean_dec_ref(x_132);
                         __frame.transfer(x_72);
                         rt::lean_dec(x_72);
                         __frame.transfer(x_27);
@@ -58089,19 +58089,19 @@ pub(crate) unsafe fn l_model_resolveConflict(
                         }
                     }
                     1 => {
-                        x_148 = rt::lean_ctor_get(x_134, 5);
+                        x_148 = rt::lean_ctor_get(x_132, 5);
                         rt::lean_inc(x_148);
                         __frame.own(x_148, 1);
-                        __frame.transfer(x_134);
-                        rt::lean_dec_ref(x_134);
+                        __frame.transfer(x_132);
+                        rt::lean_dec_ref(x_132);
                         __frame.transfer(x_148);
                         x_149 = l_model_bindPresets(x_3, x_148);
                         __frame.own(x_149, 1);
                         rt::check_pending_panic();
                         match rt::lean_obj_tag(x_149) {
                             0 => {
-                                __frame.transfer(x_133);
-                                rt::lean_dec(x_133);
+                                __frame.transfer(x_134);
+                                rt::lean_dec(x_134);
                                 __frame.transfer(x_72);
                                 rt::lean_dec(x_72);
                                 __frame.transfer(x_27);
@@ -58157,7 +58157,7 @@ pub(crate) unsafe fn l_model_resolveConflict(
                                 rt::lean_dec_ref(x_149);
                                 {
                                     let t_0 = x_133;
-                                    let t_1 = x_132;
+                                    let t_1 = x_134;
                                     let t_2 = x_158;
                                     x_76 = t_0;
                                     x_77 = t_1;
@@ -58258,9 +58258,9 @@ pub(crate) unsafe fn l_model_resolveConflict(
                             __frame.transfer(x_17);
                             rt::lean_dec(x_17);
                             {
-                                let t_0 = x_25;
-                                let t_1 = x_160;
-                                let t_2 = x_161;
+                                let t_0 = x_161;
+                                let t_1 = x_25;
+                                let t_2 = x_160;
                                 x_132 = t_0;
                                 x_133 = t_1;
                                 x_134 = t_2;
@@ -58277,9 +58277,9 @@ pub(crate) unsafe fn l_model_resolveConflict(
                             match x_164 as u32 {
                                 0 => {
                                     {
-                                        let t_0 = x_25;
-                                        let t_1 = x_160;
-                                        let t_2 = x_161;
+                                        let t_0 = x_161;
+                                        let t_1 = x_25;
+                                        let t_2 = x_160;
                                         x_132 = t_0;
                                         x_133 = t_1;
                                         x_134 = t_2;
@@ -58322,9 +58322,9 @@ pub(crate) unsafe fn l_model_resolveConflict(
                         __frame.transfer(x_17);
                         rt::lean_dec(x_17);
                         {
-                            let t_0 = x_25;
-                            let t_1 = x_160;
-                            let t_2 = x_161;
+                            let t_0 = x_161;
+                            let t_1 = x_25;
+                            let t_2 = x_160;
                             x_132 = t_0;
                             x_133 = t_1;
                             x_134 = t_2;
@@ -58342,8 +58342,8 @@ pub(crate) unsafe fn l_model_resolveConflict(
                     __frame.transfer(x_17);
                     rt::lean_dec(x_17);
                     {
-                        let t_0 = x_167;
-                        let t_1 = x_25;
+                        let t_0 = x_25;
+                        let t_1 = x_167;
                         let t_2 = x_71;
                         x_76 = t_0;
                         x_77 = t_1;
@@ -62943,13 +62943,13 @@ pub(crate) unsafe fn l_model_emitWrite(mut x_1: Obj) -> Obj {
                 rt::check_pending_panic();
                 x_16 = l_model_joinToks___closed__18();
                 rt::check_pending_panic();
-                rt::lean_inc(x_12);
-                __frame.own(x_12, 1);
+                rt::lean_inc(x_13);
+                __frame.own(x_13, 1);
                 __frame.transfer(x_16);
-                __frame.transfer(x_12);
+                __frame.transfer(x_13);
                 x_17 = rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
                 rt::lean_ctor_set(x_17, 0, x_16);
-                rt::lean_ctor_set(x_17, 1, x_12);
+                rt::lean_ctor_set(x_17, 1, x_13);
                 __frame.own(x_17, 1);
                 __frame.transfer(x_17);
                 x_18 = l_model_lift(x_17);
@@ -62964,14 +62964,14 @@ pub(crate) unsafe fn l_model_emitWrite(mut x_1: Obj) -> Obj {
                     0 => {
                         x_20 = l_model_emitWrite___closed__1();
                         rt::check_pending_panic();
-                        rt::lean_inc(x_12);
-                        __frame.own(x_12, 1);
+                        rt::lean_inc(x_13);
+                        __frame.own(x_13, 1);
                         __frame.transfer(x_20);
-                        __frame.transfer(x_12);
+                        __frame.transfer(x_13);
                         x_21 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
                         rt::lean_ctor_set(x_21, 0, x_20);
-                        rt::lean_ctor_set(x_21, 1, x_12);
+                        rt::lean_ctor_set(x_21, 1, x_13);
                         __frame.own(x_21, 1);
                         __frame.transfer(x_21);
                         x_22 = l_model_lift(x_21);
@@ -62994,11 +62994,11 @@ pub(crate) unsafe fn l_model_emitWrite(mut x_1: Obj) -> Obj {
                         x_26 = l_model_expressionsToks___closed__2();
                         rt::check_pending_panic();
                         __frame.transfer(x_26);
-                        __frame.transfer(x_12);
+                        __frame.transfer(x_13);
                         x_27 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
                         rt::lean_ctor_set(x_27, 0, x_26);
-                        rt::lean_ctor_set(x_27, 1, x_12);
+                        rt::lean_ctor_set(x_27, 1, x_13);
                         __frame.own(x_27, 1);
                         __frame.transfer(x_27);
                         x_28 = l_model_lift(x_27);
@@ -63018,9 +63018,9 @@ pub(crate) unsafe fn l_model_emitWrite(mut x_1: Obj) -> Obj {
                         return x_30;
                     }
                     1 => {
-                        __frame.transfer(x_12);
-                        rt::lean_dec(x_12);
-                        x_31 = rt::lean_mk_empty_array_with_capacity(x_13);
+                        __frame.transfer(x_13);
+                        rt::lean_dec(x_13);
+                        x_31 = rt::lean_mk_empty_array_with_capacity(x_12);
                         __frame.own(x_31, 1);
                         rt::check_pending_panic();
                         __frame.transfer(x_9);
@@ -63040,15 +63040,15 @@ pub(crate) unsafe fn l_model_emitWrite(mut x_1: Obj) -> Obj {
                 }
             }
             2 => {
-                __frame.transfer(x_37);
+                __frame.transfer(x_36);
                 __frame.transfer(x_39);
-                x_40 = l_List_appendTR___redArg(x_37, x_39);
+                x_40 = l_List_appendTR___redArg(x_36, x_39);
                 __frame.own(x_40, 1);
                 rt::check_pending_panic();
                 {
                     let t_0 = x_35;
-                    let t_1 = x_36;
-                    let t_2 = x_38;
+                    let t_1 = x_38;
+                    let t_2 = x_37;
                     let t_3 = x_40;
                     x_11 = t_0;
                     x_12 = t_1;
@@ -63097,8 +63097,8 @@ pub(crate) unsafe fn l_model_emitWrite(mut x_1: Obj) -> Obj {
                         rt::lean_dec_ref(x_2);
                         {
                             let t_0 = x_49;
-                            let t_1 = x_8;
-                            let t_2 = x_47;
+                            let t_1 = x_47;
+                            let t_2 = x_8;
                             let t_3 = x_8;
                             x_11 = t_0;
                             x_12 = t_1;
@@ -63199,8 +63199,8 @@ pub(crate) unsafe fn l_model_emitWrite(mut x_1: Obj) -> Obj {
                                 rt::check_pending_panic();
                                 {
                                     let t_0 = x_49;
-                                    let t_1 = x_8;
-                                    let t_2 = x_66;
+                                    let t_1 = x_66;
+                                    let t_2 = x_8;
                                     let t_3 = x_47;
                                     let t_4 = x_70;
                                     x_35 = t_0;
@@ -63215,8 +63215,8 @@ pub(crate) unsafe fn l_model_emitWrite(mut x_1: Obj) -> Obj {
                             1 => {
                                 {
                                     let t_0 = x_49;
-                                    let t_1 = x_8;
-                                    let t_2 = x_66;
+                                    let t_1 = x_66;
+                                    let t_2 = x_8;
                                     let t_3 = x_47;
                                     let t_4 = x_8;
                                     x_35 = t_0;
@@ -64823,7 +64823,7 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
     let mut x_88: Obj = rt::lean_box(0);
     let mut x_89: Obj = rt::lean_box(0);
     let mut x_90: Obj = rt::lean_box(0);
-    let mut x_91: u8 = 0;
+    let mut x_91: Obj = rt::lean_box(0);
     let mut x_92: u8 = 0;
     let mut x_93: Obj = rt::lean_box(0);
     let mut x_94: Obj = rt::lean_box(0);
@@ -64835,7 +64835,7 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
     let mut x_100: Obj = rt::lean_box(0);
     let mut x_101: Obj = rt::lean_box(0);
     let mut x_102: Obj = rt::lean_box(0);
-    let mut x_103: Obj = rt::lean_box(0);
+    let mut x_103: u8 = 0;
     let mut x_104: Obj = rt::lean_box(0);
     let mut x_105: Obj = rt::lean_box(0);
     let mut x_106: Obj = rt::lean_box(0);
@@ -64919,9 +64919,9 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
     let mut x_185: Obj = rt::lean_box(0);
     let mut x_186: Obj = rt::lean_box(0);
     let mut x_187: Obj = rt::lean_box(0);
-    let mut x_188: Obj = rt::lean_box(0);
-    let mut x_189: u8 = 0;
-    let mut x_190: u8 = 0;
+    let mut x_188: u8 = 0;
+    let mut x_189: Obj = rt::lean_box(0);
+    let mut x_190: Obj = rt::lean_box(0);
     let mut x_191: Obj = rt::lean_box(0);
     let mut x_192: Obj = rt::lean_box(0);
     let mut x_193: Obj = rt::lean_box(0);
@@ -64931,7 +64931,7 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
     let mut x_197: Obj = rt::lean_box(0);
     let mut x_198: Obj = rt::lean_box(0);
     let mut x_199: Obj = rt::lean_box(0);
-    let mut x_200: Obj = rt::lean_box(0);
+    let mut x_200: u8 = 0;
     let mut x_201: Obj = rt::lean_box(0);
     let mut x_202: Obj = rt::lean_box(0);
     let mut x_203: Obj = rt::lean_box(0);
@@ -65076,12 +65076,12 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                 return x_9;
             }
             2 => {
-                __frame.transfer(x_13);
+                __frame.transfer(x_12);
                 __frame.transfer(x_14);
-                x_15 = l_List_appendTR___redArg(x_13, x_14);
+                x_15 = l_List_appendTR___redArg(x_12, x_14);
                 __frame.own(x_15, 1);
                 rt::check_pending_panic();
-                match rt::lean_obj_tag(x_12) {
+                match rt::lean_obj_tag(x_13) {
                     0 => {
                         x_16 = rt::lean_box(0);
                         __frame.own(x_16, 1);
@@ -65097,11 +65097,11 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                         continue 'body;
                     }
                     1 => {
-                        x_17 = rt::lean_ctor_get(x_12, 0);
+                        x_17 = rt::lean_ctor_get(x_13, 0);
                         rt::lean_inc(x_17);
                         __frame.own(x_17, 1);
-                        __frame.transfer(x_12);
-                        rt::lean_dec_ref(x_12);
+                        __frame.transfer(x_13);
+                        rt::lean_dec_ref(x_13);
                         x_18 = rt::lean_box(0);
                         __frame.own(x_18, 1);
                         __frame.transfer(x_17);
@@ -65126,28 +65126,28 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                 }
             }
             3 => {
-                x_33 = l_List_isEmpty___redArg(x_23);
+                x_33 = l_List_isEmpty___redArg(x_28);
                 rt::check_pending_panic();
                 match x_33 as u32 {
                     0 => {
                         x_34 = l_model_writeBodyToks___closed__1();
                         rt::check_pending_panic();
-                        rt::lean_inc(x_28);
-                        __frame.own(x_28, 1);
+                        rt::lean_inc(x_21);
+                        __frame.own(x_21, 1);
                         __frame.transfer(x_34);
-                        __frame.transfer(x_28);
+                        __frame.transfer(x_21);
                         x_35 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
                         rt::lean_ctor_set(x_35, 0, x_34);
-                        rt::lean_ctor_set(x_35, 1, x_28);
+                        rt::lean_ctor_set(x_35, 1, x_21);
                         __frame.own(x_35, 1);
                         __frame.transfer(x_35);
                         x_36 = l_model_lift(x_35);
                         __frame.own(x_36, 1);
                         rt::check_pending_panic();
                         __frame.transfer(x_36);
-                        __frame.transfer(x_25);
-                        x_37 = l_List_appendTR___redArg(x_36, x_25);
+                        __frame.transfer(x_30);
+                        x_37 = l_List_appendTR___redArg(x_36, x_30);
                         __frame.own(x_37, 1);
                         rt::check_pending_panic();
                         x_38 = l_List_isEmpty___redArg(x_32);
@@ -65156,17 +65156,17 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                             0 => {
                                 x_39 = l_model_expressionsToks___closed__0();
                                 rt::check_pending_panic();
-                                rt::lean_inc_n(x_28, 2);
-                                __frame.own(x_28, 2);
+                                rt::lean_inc_n(x_21, 2);
+                                __frame.own(x_21, 2);
                                 __frame.transfer(x_39);
-                                __frame.transfer(x_28);
+                                __frame.transfer(x_21);
                                 x_40 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_40, 0, x_39);
-                                rt::lean_ctor_set(x_40, 1, x_28);
+                                rt::lean_ctor_set(x_40, 1, x_21);
                                 __frame.own(x_40, 1);
                                 x_41 = rt::lean_box(0);
                                 __frame.own(x_41, 1);
@@ -65189,14 +65189,14 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 x_45 = l_model_writeBodyToks___closed__3();
                                 rt::check_pending_panic();
                                 __frame.transfer(x_45);
-                                __frame.transfer(x_28);
+                                __frame.transfer(x_21);
                                 x_46 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_46, 0, x_45);
-                                rt::lean_ctor_set(x_46, 1, x_28);
+                                rt::lean_ctor_set(x_46, 1, x_21);
                                 __frame.own(x_46, 1);
                                 __frame.transfer(x_44);
                                 __frame.transfer(x_46);
@@ -65208,10 +65208,10 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 __frame.own(x_48, 1);
                                 rt::check_pending_panic();
                                 __frame.transfer(x_32);
-                                __frame.transfer(x_23);
+                                __frame.transfer(x_28);
                                 __frame.transfer(x_41);
                                 x_49 = l_List_mapTR_loop___at___00model_writeBodyToks_spec__3(
-                                    x_32, x_23, x_41,
+                                    x_32, x_28, x_41,
                                 );
                                 __frame.own(x_49, 1);
                                 rt::check_pending_panic();
@@ -65225,9 +65225,9 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 __frame.own(x_51, 1);
                                 rt::check_pending_panic();
                                 {
-                                    let t_0 = x_29;
-                                    let t_1 = x_30;
-                                    let t_2 = x_37;
+                                    let t_0 = x_25;
+                                    let t_1 = x_37;
+                                    let t_2 = x_31;
                                     let t_3 = x_51;
                                     x_11 = t_0;
                                     x_12 = t_1;
@@ -65240,30 +65240,30 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                             1 => {
                                 __frame.transfer(x_32);
                                 rt::lean_dec(x_32);
-                                __frame.transfer(x_23);
-                                rt::lean_dec(x_23);
+                                __frame.transfer(x_28);
+                                rt::lean_dec(x_28);
                                 x_52 = l_model_writeBodyToks___closed__5();
                                 rt::check_pending_panic();
-                                rt::lean_inc(x_28);
-                                __frame.own(x_28, 1);
+                                rt::lean_inc(x_21);
+                                __frame.own(x_21, 1);
                                 __frame.transfer(x_52);
-                                __frame.transfer(x_28);
+                                __frame.transfer(x_21);
                                 x_53 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_53, 0, x_52);
-                                rt::lean_ctor_set(x_53, 1, x_28);
+                                rt::lean_ctor_set(x_53, 1, x_21);
                                 __frame.own(x_53, 1);
                                 __frame.transfer(x_53);
                                 x_54 = l_model_lift(x_53);
                                 __frame.own(x_54, 1);
                                 rt::check_pending_panic();
                                 {
-                                    let t_0 = x_29;
-                                    let t_1 = x_30;
-                                    let t_2 = x_37;
+                                    let t_0 = x_25;
+                                    let t_1 = x_37;
+                                    let t_2 = x_31;
                                     let t_3 = x_54;
                                     x_11 = t_0;
                                     x_12 = t_1;
@@ -65279,52 +65279,52 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                     1 => {
                         __frame.transfer(x_32);
                         rt::lean_dec(x_32);
-                        __frame.transfer(x_30);
-                        rt::lean_dec(x_30);
-                        __frame.transfer(x_29);
-                        rt::lean_dec(x_29);
-                        __frame.transfer(x_23);
-                        rt::lean_dec(x_23);
+                        __frame.transfer(x_31);
+                        rt::lean_dec(x_31);
+                        __frame.transfer(x_28);
+                        rt::lean_dec(x_28);
+                        __frame.transfer(x_25);
+                        rt::lean_dec(x_25);
                         x_55 = l_model_writeBodyToks___closed__7();
                         rt::check_pending_panic();
                         x_56 = l_model_writeCheckToks___closed__6();
                         rt::check_pending_panic();
-                        rt::lean_inc_ref(x_24);
-                        __frame.own(x_24, 1);
-                        __frame.transfer(x_24);
+                        rt::lean_inc_ref(x_29);
+                        __frame.own(x_29, 1);
+                        __frame.transfer(x_29);
                         __frame.transfer(x_56);
                         x_57 =
                             rt::lean_alloc_ctor(2, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                        rt::lean_ctor_set(x_57, 0, x_24);
+                        rt::lean_ctor_set(x_57, 0, x_29);
                         rt::lean_ctor_set(x_57, 1, x_56);
                         __frame.own(x_57, 1);
                         x_58 = l_model_setLink___closed__4();
                         rt::check_pending_panic();
-                        rt::lean_inc_n(x_28, 2);
-                        __frame.own(x_28, 2);
+                        rt::lean_inc_n(x_21, 2);
+                        __frame.own(x_21, 2);
                         __frame.transfer(x_58);
-                        __frame.transfer(x_28);
+                        __frame.transfer(x_21);
                         x_59 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
                         rt::lean_ctor_set(x_59, 0, x_58);
-                        rt::lean_ctor_set(x_59, 1, x_28);
+                        rt::lean_ctor_set(x_59, 1, x_21);
                         __frame.own(x_59, 1);
-                        rt::lean_inc_ref(x_26);
-                        __frame.own(x_26, 1);
-                        __frame.transfer(x_26);
+                        rt::lean_inc_ref(x_23);
+                        __frame.own(x_23, 1);
+                        __frame.transfer(x_23);
                         __frame.transfer(x_59);
                         x_60 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                        rt::lean_ctor_set(x_60, 0, x_26);
+                        rt::lean_ctor_set(x_60, 0, x_23);
                         rt::lean_ctor_set(x_60, 1, x_59);
                         __frame.own(x_60, 1);
-                        rt::lean_inc_ref_n(x_22, 2);
-                        __frame.own(x_22, 2);
-                        __frame.transfer(x_22);
+                        rt::lean_inc_ref_n(x_27, 2);
+                        __frame.own(x_27, 2);
+                        __frame.transfer(x_27);
                         __frame.transfer(x_60);
                         x_61 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                        rt::lean_ctor_set(x_61, 0, x_22);
+                        rt::lean_ctor_set(x_61, 0, x_27);
                         rt::lean_ctor_set(x_61, 1, x_60);
                         __frame.own(x_61, 1);
                         __frame.transfer(x_57);
@@ -65334,38 +65334,38 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                         rt::lean_ctor_set(x_62, 0, x_57);
                         rt::lean_ctor_set(x_62, 1, x_61);
                         __frame.own(x_62, 1);
-                        rt::lean_inc_ref(x_21);
-                        __frame.own(x_21, 1);
-                        __frame.transfer(x_21);
+                        rt::lean_inc_ref(x_24);
+                        __frame.own(x_24, 1);
+                        __frame.transfer(x_24);
                         __frame.transfer(x_62);
                         x_63 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                        rt::lean_ctor_set(x_63, 0, x_21);
+                        rt::lean_ctor_set(x_63, 0, x_24);
                         rt::lean_ctor_set(x_63, 1, x_62);
                         __frame.own(x_63, 1);
-                        rt::lean_inc_ref(x_31);
-                        __frame.own(x_31, 1);
-                        __frame.transfer(x_31);
+                        rt::lean_inc_ref(x_22);
+                        __frame.own(x_22, 1);
+                        __frame.transfer(x_22);
                         __frame.transfer(x_63);
                         x_64 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                        rt::lean_ctor_set(x_64, 0, x_31);
+                        rt::lean_ctor_set(x_64, 0, x_22);
                         rt::lean_ctor_set(x_64, 1, x_63);
                         __frame.own(x_64, 1);
-                        __frame.transfer(x_22);
+                        __frame.transfer(x_27);
                         __frame.transfer(x_64);
                         x_65 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                        rt::lean_ctor_set(x_65, 0, x_22);
+                        rt::lean_ctor_set(x_65, 0, x_27);
                         rt::lean_ctor_set(x_65, 1, x_64);
                         __frame.own(x_65, 1);
-                        rt::lean_inc_ref(x_27);
-                        __frame.own(x_27, 1);
-                        __frame.transfer(x_27);
+                        rt::lean_inc_ref(x_26);
+                        __frame.own(x_26, 1);
+                        __frame.transfer(x_26);
                         __frame.transfer(x_65);
                         x_66 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                        rt::lean_ctor_set(x_66, 0, x_27);
+                        rt::lean_ctor_set(x_66, 0, x_26);
                         rt::lean_ctor_set(x_66, 1, x_65);
                         __frame.own(x_66, 1);
                         __frame.transfer(x_55);
@@ -65380,18 +65380,18 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                         __frame.own(x_68, 1);
                         rt::check_pending_panic();
                         __frame.transfer(x_68);
-                        __frame.transfer(x_25);
-                        x_69 = l_List_appendTR___redArg(x_68, x_25);
+                        __frame.transfer(x_30);
+                        x_69 = l_List_appendTR___redArg(x_68, x_30);
                         __frame.own(x_69, 1);
                         rt::check_pending_panic();
                         x_70 = l_model_writeBodyToks___closed__9();
                         rt::check_pending_panic();
                         __frame.transfer(x_70);
-                        __frame.transfer(x_28);
+                        __frame.transfer(x_21);
                         x_71 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
                         rt::lean_ctor_set(x_71, 0, x_70);
-                        rt::lean_ctor_set(x_71, 1, x_28);
+                        rt::lean_ctor_set(x_71, 1, x_21);
                         __frame.own(x_71, 1);
                         __frame.transfer(x_71);
                         x_72 = l_model_lift(x_71);
@@ -65409,14 +65409,14 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                 }
             }
             4 => {
-                __frame.transfer(x_75);
+                __frame.transfer(x_76);
                 __frame.transfer(x_77);
-                x_78 = l_List_appendTR___redArg(x_75, x_77);
+                x_78 = l_List_appendTR___redArg(x_76, x_77);
                 __frame.own(x_78, 1);
                 rt::check_pending_panic();
                 __frame.transfer(x_78);
-                __frame.transfer(x_76);
-                x_79 = l_List_appendTR___redArg(x_78, x_76);
+                __frame.transfer(x_75);
+                x_79 = l_List_appendTR___redArg(x_78, x_75);
                 __frame.own(x_79, 1);
                 rt::check_pending_panic();
                 __frame.transfer(x_79);
@@ -65437,26 +65437,26 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                 return x_85;
             }
             6 => {
-                __frame.transfer(x_100);
+                __frame.transfer(x_89);
                 __frame.transfer(x_104);
-                x_105 = l_List_appendTR___redArg(x_100, x_104);
+                x_105 = l_List_appendTR___redArg(x_89, x_104);
                 __frame.own(x_105, 1);
                 rt::check_pending_panic();
-                match x_92 as u32 {
+                match x_103 as u32 {
                     0 => {
-                        __frame.transfer(x_97);
-                        rt::lean_dec(x_97);
-                        __frame.transfer(x_95);
-                        rt::lean_dec_ref(x_95);
-                        __frame.transfer(x_89);
-                        rt::lean_dec(x_89);
+                        __frame.transfer(x_100);
+                        rt::lean_dec(x_100);
+                        __frame.transfer(x_99);
+                        rt::lean_dec(x_99);
+                        __frame.transfer(x_98);
+                        rt::lean_dec_ref(x_98);
                         x_106 = l_model_writeColumns___closed__0();
                         rt::check_pending_panic();
-                        rt::lean_inc(x_96);
-                        __frame.own(x_96, 1);
-                        __frame.transfer(x_96);
+                        rt::lean_inc(x_102);
+                        __frame.own(x_102, 1);
+                        __frame.transfer(x_102);
                         __frame.transfer(x_106);
-                        x_107 = l___private_Init_Data_List_Impl_0__List_flatMapTR_go___at___00model_writeColumns_spec__0(x_96, x_106);
+                        x_107 = l___private_Init_Data_List_Impl_0__List_flatMapTR_go___at___00model_writeColumns_spec__0(x_102, x_106);
                         __frame.own(x_107, 1);
                         rt::check_pending_panic();
                         x_108 = rt::lean_box(0);
@@ -65475,20 +65475,20 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                         rt::check_pending_panic();
                         match x_111 as u32 {
                             0 => {
-                                __frame.transfer(x_90);
-                                rt::lean_dec_ref(x_90);
+                                __frame.transfer(x_96);
+                                rt::lean_dec_ref(x_96);
                                 {
-                                    let t_0 = x_87;
-                                    let t_1 = x_88;
-                                    let t_2 = x_96;
-                                    let t_3 = x_98;
-                                    let t_4 = x_99;
-                                    let t_5 = x_101;
-                                    let t_6 = x_102;
-                                    let t_7 = x_103;
-                                    let t_8 = x_105;
-                                    let t_9 = x_93;
-                                    let t_10 = x_94;
+                                    let t_0 = x_97;
+                                    let t_1 = x_87;
+                                    let t_2 = x_88;
+                                    let t_3 = x_90;
+                                    let t_4 = x_105;
+                                    let t_5 = x_91;
+                                    let t_6 = x_101;
+                                    let t_7 = x_102;
+                                    let t_8 = x_93;
+                                    let t_9 = x_94;
+                                    let t_10 = x_95;
                                     let t_11 = x_110;
                                     x_21 = t_0;
                                     x_22 = t_1;
@@ -65509,28 +65509,28 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                             1 => {
                                 __frame.transfer(x_110);
                                 rt::lean_dec(x_110);
-                                __frame.transfer(x_90);
+                                __frame.transfer(x_96);
                                 __frame.transfer(x_108);
                                 x_112 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
-                                rt::lean_ctor_set(x_112, 0, x_90);
+                                rt::lean_ctor_set(x_112, 0, x_96);
                                 rt::lean_ctor_set(x_112, 1, x_108);
                                 __frame.own(x_112, 1);
                                 {
-                                    let t_0 = x_87;
-                                    let t_1 = x_88;
-                                    let t_2 = x_96;
-                                    let t_3 = x_98;
-                                    let t_4 = x_99;
-                                    let t_5 = x_101;
-                                    let t_6 = x_102;
-                                    let t_7 = x_103;
-                                    let t_8 = x_105;
-                                    let t_9 = x_93;
-                                    let t_10 = x_94;
+                                    let t_0 = x_97;
+                                    let t_1 = x_87;
+                                    let t_2 = x_88;
+                                    let t_3 = x_90;
+                                    let t_4 = x_105;
+                                    let t_5 = x_91;
+                                    let t_6 = x_101;
+                                    let t_7 = x_102;
+                                    let t_8 = x_93;
+                                    let t_9 = x_94;
+                                    let t_10 = x_95;
                                     let t_11 = x_112;
                                     x_21 = t_0;
                                     x_22 = t_1;
@@ -65552,50 +65552,50 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                         }
                     }
                     1 => {
+                        __frame.transfer(x_102);
+                        rt::lean_dec(x_102);
                         __frame.transfer(x_96);
-                        rt::lean_dec(x_96);
-                        __frame.transfer(x_93);
-                        rt::lean_dec(x_93);
-                        __frame.transfer(x_90);
-                        rt::lean_dec_ref(x_90);
-                        x_113 = l_List_isEmpty___redArg(x_97);
+                        rt::lean_dec_ref(x_96);
+                        __frame.transfer(x_95);
+                        rt::lean_dec(x_95);
+                        x_113 = l_List_isEmpty___redArg(x_100);
                         rt::check_pending_panic();
                         match x_113 as u32 {
                             0 => {
                                 x_114 = l_model_writeBodyToks___closed__11();
                                 rt::check_pending_panic();
-                                rt::lean_inc_n(x_103, 2);
-                                __frame.own(x_103, 2);
+                                rt::lean_inc_n(x_97, 2);
+                                __frame.own(x_97, 2);
                                 __frame.transfer(x_114);
-                                __frame.transfer(x_103);
+                                __frame.transfer(x_97);
                                 x_115 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_115, 0, x_114);
-                                rt::lean_ctor_set(x_115, 1, x_103);
+                                rt::lean_ctor_set(x_115, 1, x_97);
                                 __frame.own(x_115, 1);
                                 __frame.transfer(x_115);
                                 x_116 = l_model_lift(x_115);
                                 __frame.own(x_116, 1);
                                 rt::check_pending_panic();
                                 __frame.transfer(x_116);
-                                __frame.transfer(x_99);
-                                x_117 = l_List_appendTR___redArg(x_116, x_99);
+                                __frame.transfer(x_94);
+                                x_117 = l_List_appendTR___redArg(x_116, x_94);
                                 __frame.own(x_117, 1);
                                 rt::check_pending_panic();
                                 x_118 = l_model_writeBodyToks___closed__13();
                                 rt::check_pending_panic();
                                 __frame.transfer(x_118);
-                                __frame.transfer(x_103);
+                                __frame.transfer(x_97);
                                 x_119 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_119, 0, x_118);
-                                rt::lean_ctor_set(x_119, 1, x_103);
+                                rt::lean_ctor_set(x_119, 1, x_97);
                                 __frame.own(x_119, 1);
                                 __frame.transfer(x_119);
                                 x_120 = l_model_lift(x_119);
@@ -65608,10 +65608,10 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 rt::check_pending_panic();
                                 x_122 = rt::lean_box(0);
                                 __frame.own(x_122, 1);
-                                __frame.transfer(x_97);
+                                __frame.transfer(x_100);
                                 __frame.transfer(x_122);
                                 x_123 = l_List_mapTR_loop___at___00model_conflictToks_spec__0(
-                                    x_97, x_122,
+                                    x_100, x_122,
                                 );
                                 __frame.own(x_123, 1);
                                 rt::check_pending_panic();
@@ -65624,23 +65624,23 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 x_125 = l_List_appendTR___redArg(x_121, x_124);
                                 __frame.own(x_125, 1);
                                 rt::check_pending_panic();
-                                match x_91 as u32 {
+                                match x_92 as u32 {
                                     0 => {
-                                        __frame.transfer(x_89);
-                                        rt::lean_dec(x_89);
+                                        __frame.transfer(x_99);
+                                        rt::lean_dec(x_99);
                                         x_126 = l_model_conflictToks___closed__7();
                                         rt::check_pending_panic();
-                                        rt::lean_inc(x_103);
-                                        __frame.own(x_103, 1);
+                                        rt::lean_inc(x_97);
+                                        __frame.own(x_97, 1);
                                         __frame.transfer(x_126);
-                                        __frame.transfer(x_103);
+                                        __frame.transfer(x_97);
                                         x_127 = rt::lean_alloc_ctor(
                                             1,
                                             2,
                                             0 * core::mem::size_of::<usize>() as u32 + 0,
                                         );
                                         rt::lean_ctor_set(x_127, 0, x_126);
-                                        rt::lean_ctor_set(x_127, 1, x_103);
+                                        rt::lean_ctor_set(x_127, 1, x_97);
                                         __frame.own(x_127, 1);
                                         __frame.transfer(x_127);
                                         x_128 = l_model_lift(x_127);
@@ -65648,12 +65648,12 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                         rt::check_pending_panic();
                                         x_129 = rt::lean_unsigned_to_nat(0u32);
                                         __frame.own(x_129, 1);
-                                        rt::lean_inc_ref(x_98);
-                                        __frame.own(x_98, 1);
+                                        rt::lean_inc_ref(x_93);
+                                        __frame.own(x_93, 1);
                                         __frame.transfer(x_129);
+                                        __frame.transfer(x_93);
                                         __frame.transfer(x_98);
-                                        __frame.transfer(x_95);
-                                        x_130 = l_model_expressionToks(x_129, x_98, x_95);
+                                        x_130 = l_model_expressionToks(x_129, x_93, x_98);
                                         __frame.own(x_130, 1);
                                         rt::check_pending_panic();
                                         __frame.transfer(x_128);
@@ -65662,8 +65662,8 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                         __frame.own(x_131, 1);
                                         rt::check_pending_panic();
                                         {
-                                            let t_0 = x_125;
-                                            let t_1 = x_105;
+                                            let t_0 = x_105;
+                                            let t_1 = x_125;
                                             let t_2 = x_131;
                                             x_75 = t_0;
                                             x_76 = t_1;
@@ -65675,35 +65675,35 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                     1 => {
                                         x_132 = l_model_setLink___closed__4();
                                         rt::check_pending_panic();
-                                        rt::lean_inc_n(x_103, 2);
-                                        __frame.own(x_103, 2);
+                                        rt::lean_inc_n(x_97, 2);
+                                        __frame.own(x_97, 2);
                                         __frame.transfer(x_132);
-                                        __frame.transfer(x_103);
+                                        __frame.transfer(x_97);
                                         x_133 = rt::lean_alloc_ctor(
                                             1,
                                             2,
                                             0 * core::mem::size_of::<usize>() as u32 + 0,
                                         );
                                         rt::lean_ctor_set(x_133, 0, x_132);
-                                        rt::lean_ctor_set(x_133, 1, x_103);
+                                        rt::lean_ctor_set(x_133, 1, x_97);
                                         __frame.own(x_133, 1);
                                         __frame.transfer(x_133);
                                         x_134 = l_model_lift(x_133);
                                         __frame.own(x_134, 1);
                                         rt::check_pending_panic();
                                         __frame.transfer(x_134);
-                                        __frame.transfer(x_89);
-                                        x_135 = l_List_appendTR___redArg(x_134, x_89);
+                                        __frame.transfer(x_99);
+                                        x_135 = l_List_appendTR___redArg(x_134, x_99);
                                         __frame.own(x_135, 1);
                                         rt::check_pending_panic();
                                         x_136 = rt::lean_unsigned_to_nat(0u32);
                                         __frame.own(x_136, 1);
-                                        rt::lean_inc_ref(x_98);
-                                        __frame.own(x_98, 1);
+                                        rt::lean_inc_ref(x_93);
+                                        __frame.own(x_93, 1);
                                         __frame.transfer(x_136);
+                                        __frame.transfer(x_93);
                                         __frame.transfer(x_98);
-                                        __frame.transfer(x_95);
-                                        x_137 = l_model_expressionToks(x_136, x_98, x_95);
+                                        x_137 = l_model_expressionToks(x_136, x_93, x_98);
                                         __frame.own(x_137, 1);
                                         rt::check_pending_panic();
                                         __frame.transfer(x_135);
@@ -65714,14 +65714,14 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                         x_139 = l_model_expressionsToks___closed__2();
                                         rt::check_pending_panic();
                                         __frame.transfer(x_139);
-                                        __frame.transfer(x_103);
+                                        __frame.transfer(x_97);
                                         x_140 = rt::lean_alloc_ctor(
                                             1,
                                             2,
                                             0 * core::mem::size_of::<usize>() as u32 + 0,
                                         );
                                         rt::lean_ctor_set(x_140, 0, x_139);
-                                        rt::lean_ctor_set(x_140, 1, x_103);
+                                        rt::lean_ctor_set(x_140, 1, x_97);
                                         __frame.own(x_140, 1);
                                         __frame.transfer(x_140);
                                         x_141 = l_model_lift(x_140);
@@ -65733,8 +65733,8 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                         __frame.own(x_142, 1);
                                         rt::check_pending_panic();
                                         {
-                                            let t_0 = x_125;
-                                            let t_1 = x_105;
+                                            let t_0 = x_105;
+                                            let t_1 = x_125;
                                             let t_2 = x_142;
                                             x_75 = t_0;
                                             x_76 = t_1;
@@ -65749,64 +65749,64 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                             1 => {
                                 __frame.transfer(x_105);
                                 rt::lean_dec(x_105);
-                                __frame.transfer(x_97);
-                                rt::lean_dec(x_97);
-                                __frame.transfer(x_95);
-                                rt::lean_dec_ref(x_95);
-                                __frame.transfer(x_89);
-                                rt::lean_dec(x_89);
+                                __frame.transfer(x_100);
+                                rt::lean_dec(x_100);
+                                __frame.transfer(x_99);
+                                rt::lean_dec(x_99);
+                                __frame.transfer(x_98);
+                                rt::lean_dec_ref(x_98);
                                 x_143 = l_model_writeBodyToks___closed__7();
                                 rt::check_pending_panic();
                                 x_144 = l_model_writeCheckToks___closed__6();
                                 rt::check_pending_panic();
-                                rt::lean_inc_ref(x_98);
-                                __frame.own(x_98, 1);
-                                __frame.transfer(x_98);
+                                rt::lean_inc_ref(x_93);
+                                __frame.own(x_93, 1);
+                                __frame.transfer(x_93);
                                 __frame.transfer(x_144);
                                 x_145 = rt::lean_alloc_ctor(
                                     2,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
-                                rt::lean_ctor_set(x_145, 0, x_98);
+                                rt::lean_ctor_set(x_145, 0, x_93);
                                 rt::lean_ctor_set(x_145, 1, x_144);
                                 __frame.own(x_145, 1);
                                 x_146 = l_model_setLink___closed__4();
                                 rt::check_pending_panic();
-                                rt::lean_inc_n(x_103, 2);
-                                __frame.own(x_103, 2);
+                                rt::lean_inc_n(x_97, 2);
+                                __frame.own(x_97, 2);
                                 __frame.transfer(x_146);
-                                __frame.transfer(x_103);
+                                __frame.transfer(x_97);
                                 x_147 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_147, 0, x_146);
-                                rt::lean_ctor_set(x_147, 1, x_103);
+                                rt::lean_ctor_set(x_147, 1, x_97);
                                 __frame.own(x_147, 1);
-                                rt::lean_inc_ref(x_101);
-                                __frame.own(x_101, 1);
-                                __frame.transfer(x_101);
+                                rt::lean_inc_ref(x_88);
+                                __frame.own(x_88, 1);
+                                __frame.transfer(x_88);
                                 __frame.transfer(x_147);
                                 x_148 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
-                                rt::lean_ctor_set(x_148, 0, x_101);
+                                rt::lean_ctor_set(x_148, 0, x_88);
                                 rt::lean_ctor_set(x_148, 1, x_147);
                                 __frame.own(x_148, 1);
-                                rt::lean_inc_ref_n(x_88, 2);
-                                __frame.own(x_88, 2);
-                                __frame.transfer(x_88);
+                                rt::lean_inc_ref_n(x_101, 2);
+                                __frame.own(x_101, 2);
+                                __frame.transfer(x_101);
                                 __frame.transfer(x_148);
                                 x_149 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
-                                rt::lean_ctor_set(x_149, 0, x_88);
+                                rt::lean_ctor_set(x_149, 0, x_101);
                                 rt::lean_ctor_set(x_149, 1, x_148);
                                 __frame.own(x_149, 1);
                                 __frame.transfer(x_145);
@@ -65819,50 +65819,50 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 rt::lean_ctor_set(x_150, 0, x_145);
                                 rt::lean_ctor_set(x_150, 1, x_149);
                                 __frame.own(x_150, 1);
-                                rt::lean_inc_ref(x_87);
-                                __frame.own(x_87, 1);
-                                __frame.transfer(x_87);
+                                rt::lean_inc_ref(x_90);
+                                __frame.own(x_90, 1);
+                                __frame.transfer(x_90);
                                 __frame.transfer(x_150);
                                 x_151 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
-                                rt::lean_ctor_set(x_151, 0, x_87);
+                                rt::lean_ctor_set(x_151, 0, x_90);
                                 rt::lean_ctor_set(x_151, 1, x_150);
                                 __frame.own(x_151, 1);
-                                rt::lean_inc_ref(x_94);
-                                __frame.own(x_94, 1);
-                                __frame.transfer(x_94);
+                                rt::lean_inc_ref(x_87);
+                                __frame.own(x_87, 1);
+                                __frame.transfer(x_87);
                                 __frame.transfer(x_151);
                                 x_152 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
-                                rt::lean_ctor_set(x_152, 0, x_94);
+                                rt::lean_ctor_set(x_152, 0, x_87);
                                 rt::lean_ctor_set(x_152, 1, x_151);
                                 __frame.own(x_152, 1);
-                                __frame.transfer(x_88);
+                                __frame.transfer(x_101);
                                 __frame.transfer(x_152);
                                 x_153 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
-                                rt::lean_ctor_set(x_153, 0, x_88);
+                                rt::lean_ctor_set(x_153, 0, x_101);
                                 rt::lean_ctor_set(x_153, 1, x_152);
                                 __frame.own(x_153, 1);
-                                rt::lean_inc_ref(x_102);
-                                __frame.own(x_102, 1);
-                                __frame.transfer(x_102);
+                                rt::lean_inc_ref(x_91);
+                                __frame.own(x_91, 1);
+                                __frame.transfer(x_91);
                                 __frame.transfer(x_153);
                                 x_154 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
-                                rt::lean_ctor_set(x_154, 0, x_102);
+                                rt::lean_ctor_set(x_154, 0, x_91);
                                 rt::lean_ctor_set(x_154, 1, x_153);
                                 __frame.own(x_154, 1);
                                 __frame.transfer(x_143);
@@ -65880,21 +65880,21 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 __frame.own(x_156, 1);
                                 rt::check_pending_panic();
                                 __frame.transfer(x_156);
-                                __frame.transfer(x_99);
-                                x_157 = l_List_appendTR___redArg(x_156, x_99);
+                                __frame.transfer(x_94);
+                                x_157 = l_List_appendTR___redArg(x_156, x_94);
                                 __frame.own(x_157, 1);
                                 rt::check_pending_panic();
                                 x_158 = l_model_writeBodyToks___closed__9();
                                 rt::check_pending_panic();
                                 __frame.transfer(x_158);
-                                __frame.transfer(x_103);
+                                __frame.transfer(x_97);
                                 x_159 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_159, 0, x_158);
-                                rt::lean_ctor_set(x_159, 1, x_103);
+                                rt::lean_ctor_set(x_159, 1, x_97);
                                 __frame.own(x_159, 1);
                                 __frame.transfer(x_159);
                                 x_160 = l_model_lift(x_159);
@@ -65912,51 +65912,51 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                         }
                     }
                     2 => {
-                        __frame.transfer(x_97);
-                        rt::lean_dec(x_97);
+                        __frame.transfer(x_102);
+                        rt::lean_dec(x_102);
+                        __frame.transfer(x_100);
+                        rt::lean_dec(x_100);
                         __frame.transfer(x_96);
-                        rt::lean_dec(x_96);
-                        __frame.transfer(x_93);
-                        rt::lean_dec(x_93);
-                        __frame.transfer(x_90);
-                        rt::lean_dec_ref(x_90);
+                        rt::lean_dec_ref(x_96);
+                        __frame.transfer(x_95);
+                        rt::lean_dec(x_95);
                         x_162 = l_model_writeBodyToks___closed__15();
                         rt::check_pending_panic();
-                        rt::lean_inc(x_103);
-                        __frame.own(x_103, 1);
+                        rt::lean_inc(x_97);
+                        __frame.own(x_97, 1);
                         __frame.transfer(x_162);
-                        __frame.transfer(x_103);
+                        __frame.transfer(x_97);
                         x_163 =
                             rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
                         rt::lean_ctor_set(x_163, 0, x_162);
-                        rt::lean_ctor_set(x_163, 1, x_103);
+                        rt::lean_ctor_set(x_163, 1, x_97);
                         __frame.own(x_163, 1);
                         __frame.transfer(x_163);
                         x_164 = l_model_lift(x_163);
                         __frame.own(x_164, 1);
                         rt::check_pending_panic();
                         __frame.transfer(x_164);
-                        __frame.transfer(x_99);
-                        x_165 = l_List_appendTR___redArg(x_164, x_99);
+                        __frame.transfer(x_94);
+                        x_165 = l_List_appendTR___redArg(x_164, x_94);
                         __frame.own(x_165, 1);
                         rt::check_pending_panic();
-                        match x_91 as u32 {
+                        match x_92 as u32 {
                             0 => {
-                                __frame.transfer(x_89);
-                                rt::lean_dec(x_89);
+                                __frame.transfer(x_99);
+                                rt::lean_dec(x_99);
                                 x_166 = l_model_conflictToks___closed__7();
                                 rt::check_pending_panic();
-                                rt::lean_inc(x_103);
-                                __frame.own(x_103, 1);
+                                rt::lean_inc(x_97);
+                                __frame.own(x_97, 1);
                                 __frame.transfer(x_166);
-                                __frame.transfer(x_103);
+                                __frame.transfer(x_97);
                                 x_167 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_167, 0, x_166);
-                                rt::lean_ctor_set(x_167, 1, x_103);
+                                rt::lean_ctor_set(x_167, 1, x_97);
                                 __frame.own(x_167, 1);
                                 __frame.transfer(x_167);
                                 x_168 = l_model_lift(x_167);
@@ -65964,12 +65964,12 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 rt::check_pending_panic();
                                 x_169 = rt::lean_unsigned_to_nat(0u32);
                                 __frame.own(x_169, 1);
-                                rt::lean_inc_ref(x_98);
-                                __frame.own(x_98, 1);
+                                rt::lean_inc_ref(x_93);
+                                __frame.own(x_93, 1);
                                 __frame.transfer(x_169);
+                                __frame.transfer(x_93);
                                 __frame.transfer(x_98);
-                                __frame.transfer(x_95);
-                                x_170 = l_model_expressionToks(x_169, x_98, x_95);
+                                x_170 = l_model_expressionToks(x_169, x_93, x_98);
                                 __frame.own(x_170, 1);
                                 rt::check_pending_panic();
                                 __frame.transfer(x_168);
@@ -65991,35 +65991,35 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                             1 => {
                                 x_172 = l_model_writeBodyToks___closed__17();
                                 rt::check_pending_panic();
-                                rt::lean_inc_n(x_103, 2);
-                                __frame.own(x_103, 2);
+                                rt::lean_inc_n(x_97, 2);
+                                __frame.own(x_97, 2);
                                 __frame.transfer(x_172);
-                                __frame.transfer(x_103);
+                                __frame.transfer(x_97);
                                 x_173 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_173, 0, x_172);
-                                rt::lean_ctor_set(x_173, 1, x_103);
+                                rt::lean_ctor_set(x_173, 1, x_97);
                                 __frame.own(x_173, 1);
                                 __frame.transfer(x_173);
                                 x_174 = l_model_lift(x_173);
                                 __frame.own(x_174, 1);
                                 rt::check_pending_panic();
                                 __frame.transfer(x_174);
-                                __frame.transfer(x_89);
-                                x_175 = l_List_appendTR___redArg(x_174, x_89);
+                                __frame.transfer(x_99);
+                                x_175 = l_List_appendTR___redArg(x_174, x_99);
                                 __frame.own(x_175, 1);
                                 rt::check_pending_panic();
                                 x_176 = rt::lean_unsigned_to_nat(0u32);
                                 __frame.own(x_176, 1);
-                                rt::lean_inc_ref(x_98);
-                                __frame.own(x_98, 1);
+                                rt::lean_inc_ref(x_93);
+                                __frame.own(x_93, 1);
                                 __frame.transfer(x_176);
+                                __frame.transfer(x_93);
                                 __frame.transfer(x_98);
-                                __frame.transfer(x_95);
-                                x_177 = l_model_expressionToks(x_176, x_98, x_95);
+                                x_177 = l_model_expressionToks(x_176, x_93, x_98);
                                 __frame.own(x_177, 1);
                                 rt::check_pending_panic();
                                 __frame.transfer(x_175);
@@ -66030,14 +66030,14 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 x_179 = l_model_expressionsToks___closed__2();
                                 rt::check_pending_panic();
                                 __frame.transfer(x_179);
-                                __frame.transfer(x_103);
+                                __frame.transfer(x_97);
                                 x_180 = rt::lean_alloc_ctor(
                                     1,
                                     2,
                                     0 * core::mem::size_of::<usize>() as u32 + 0,
                                 );
                                 rt::lean_ctor_set(x_180, 0, x_179);
-                                rt::lean_ctor_set(x_180, 1, x_103);
+                                rt::lean_ctor_set(x_180, 1, x_97);
                                 __frame.own(x_180, 1);
                                 __frame.transfer(x_180);
                                 x_181 = l_model_lift(x_180);
@@ -66068,20 +66068,20 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
             7 => {
                 x_202 = l_model_writeBodyToks___closed__19();
                 rt::check_pending_panic();
-                rt::lean_inc(x_199);
-                __frame.own(x_199, 1);
+                rt::lean_inc(x_194);
+                __frame.own(x_194, 1);
                 __frame.transfer(x_202);
-                __frame.transfer(x_199);
+                __frame.transfer(x_194);
                 x_203 = rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
                 rt::lean_ctor_set(x_203, 0, x_202);
-                rt::lean_ctor_set(x_203, 1, x_199);
+                rt::lean_ctor_set(x_203, 1, x_194);
                 __frame.own(x_203, 1);
-                rt::lean_inc_ref(x_186);
-                __frame.own(x_186, 1);
-                __frame.transfer(x_186);
+                rt::lean_inc_ref(x_198);
+                __frame.own(x_198, 1);
+                __frame.transfer(x_198);
                 __frame.transfer(x_203);
                 x_204 = rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                rt::lean_ctor_set(x_204, 0, x_186);
+                rt::lean_ctor_set(x_204, 0, x_198);
                 rt::lean_ctor_set(x_204, 1, x_203);
                 __frame.own(x_204, 1);
                 rt::lean_inc_ref(x_201);
@@ -66096,37 +66096,37 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                 x_206 = l_model_lift(x_205);
                 __frame.own(x_206, 1);
                 rt::check_pending_panic();
-                rt::lean_inc(x_200);
-                __frame.own(x_200, 1);
-                __frame.transfer(x_200);
+                rt::lean_inc(x_185);
+                __frame.own(x_185, 1);
+                __frame.transfer(x_185);
                 __frame.transfer(x_206);
-                x_207 = l_List_appendTR___redArg(x_200, x_206);
+                x_207 = l_List_appendTR___redArg(x_185, x_206);
                 __frame.own(x_207, 1);
                 rt::check_pending_panic();
-                match rt::lean_obj_tag(x_191) {
+                match rt::lean_obj_tag(x_192) {
                     0 => {
-                        __frame.transfer(x_184);
-                        x_208 = l_model_writeCheckToks(x_184);
+                        __frame.transfer(x_189);
+                        x_208 = l_model_writeCheckToks(x_189);
                         __frame.own(x_208, 1);
                         rt::check_pending_panic();
                         {
-                            let t_0 = x_185;
-                            let t_1 = x_186;
-                            let t_2 = x_187;
-                            let t_3 = x_188;
-                            let t_4 = x_189;
-                            let t_5 = x_190;
-                            let t_6 = x_191;
-                            let t_7 = x_192;
-                            let t_8 = x_193;
-                            let t_9 = x_194;
-                            let t_10 = x_196;
+                            let t_0 = x_184;
+                            let t_1 = x_202;
+                            let t_2 = x_207;
+                            let t_3 = x_186;
+                            let t_4 = x_187;
+                            let t_5 = x_188;
+                            let t_6 = x_190;
+                            let t_7 = x_191;
+                            let t_8 = x_192;
+                            let t_9 = x_193;
+                            let t_10 = x_194;
                             let t_11 = x_195;
-                            let t_12 = x_197;
-                            let t_13 = x_207;
-                            let t_14 = x_202;
-                            let t_15 = x_198;
-                            let t_16 = x_199;
+                            let t_12 = x_196;
+                            let t_13 = x_197;
+                            let t_14 = x_198;
+                            let t_15 = x_199;
+                            let t_16 = x_200;
                             let t_17 = x_208;
                             x_87 = t_0;
                             x_88 = t_1;
@@ -66151,7 +66151,7 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                         continue 'body;
                     }
                     1 => {
-                        x_209 = rt::lean_ctor_get(x_191, 0);
+                        x_209 = rt::lean_ctor_get(x_192, 0);
                         x_210 = rt::lean_ctor_get(x_209, 2);
                         x_211 = rt::lean_ctor_get(x_209, 4);
                         x_212 = l_List_isEmpty___redArg(x_210);
@@ -66160,29 +66160,29 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                             0 => {
                                 rt::lean_inc(x_211);
                                 __frame.own(x_211, 1);
-                                __frame.transfer(x_184);
+                                __frame.transfer(x_189);
                                 __frame.transfer(x_211);
-                                x_213 = l_model_conflictCheckToks(x_184, x_211);
+                                x_213 = l_model_conflictCheckToks(x_189, x_211);
                                 __frame.own(x_213, 1);
                                 rt::check_pending_panic();
                                 {
-                                    let t_0 = x_185;
-                                    let t_1 = x_186;
-                                    let t_2 = x_187;
-                                    let t_3 = x_188;
-                                    let t_4 = x_189;
-                                    let t_5 = x_190;
-                                    let t_6 = x_191;
-                                    let t_7 = x_192;
-                                    let t_8 = x_193;
-                                    let t_9 = x_194;
-                                    let t_10 = x_196;
+                                    let t_0 = x_184;
+                                    let t_1 = x_202;
+                                    let t_2 = x_207;
+                                    let t_3 = x_186;
+                                    let t_4 = x_187;
+                                    let t_5 = x_188;
+                                    let t_6 = x_190;
+                                    let t_7 = x_191;
+                                    let t_8 = x_192;
+                                    let t_9 = x_193;
+                                    let t_10 = x_194;
                                     let t_11 = x_195;
-                                    let t_12 = x_197;
-                                    let t_13 = x_207;
-                                    let t_14 = x_202;
-                                    let t_15 = x_198;
-                                    let t_16 = x_199;
+                                    let t_12 = x_196;
+                                    let t_13 = x_197;
+                                    let t_14 = x_198;
+                                    let t_15 = x_199;
+                                    let t_16 = x_200;
                                     let t_17 = x_213;
                                     x_87 = t_0;
                                     x_88 = t_1;
@@ -66207,28 +66207,28 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                 continue 'body;
                             }
                             1 => {
-                                __frame.transfer(x_184);
-                                x_214 = l_model_writeCheckToks(x_184);
+                                __frame.transfer(x_189);
+                                x_214 = l_model_writeCheckToks(x_189);
                                 __frame.own(x_214, 1);
                                 rt::check_pending_panic();
                                 {
-                                    let t_0 = x_185;
-                                    let t_1 = x_186;
-                                    let t_2 = x_187;
-                                    let t_3 = x_188;
-                                    let t_4 = x_189;
-                                    let t_5 = x_190;
-                                    let t_6 = x_191;
-                                    let t_7 = x_192;
-                                    let t_8 = x_193;
-                                    let t_9 = x_194;
-                                    let t_10 = x_196;
+                                    let t_0 = x_184;
+                                    let t_1 = x_202;
+                                    let t_2 = x_207;
+                                    let t_3 = x_186;
+                                    let t_4 = x_187;
+                                    let t_5 = x_188;
+                                    let t_6 = x_190;
+                                    let t_7 = x_191;
+                                    let t_8 = x_192;
+                                    let t_9 = x_193;
+                                    let t_10 = x_194;
                                     let t_11 = x_195;
-                                    let t_12 = x_197;
-                                    let t_13 = x_207;
-                                    let t_14 = x_202;
-                                    let t_15 = x_198;
-                                    let t_16 = x_199;
+                                    let t_12 = x_196;
+                                    let t_13 = x_197;
+                                    let t_14 = x_198;
+                                    let t_15 = x_199;
+                                    let t_16 = x_200;
                                     let t_17 = x_214;
                                     x_87 = t_0;
                                     x_88 = t_1;
@@ -66352,23 +66352,23 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                     x_245 = l_model_writeCheckToks___closed__7();
                                     rt::check_pending_panic();
                                     {
-                                        let t_0 = x_226;
-                                        let t_1 = x_238;
-                                        let t_2 = x_230;
-                                        let t_3 = x_228;
-                                        let t_4 = x_219;
-                                        let t_5 = x_216;
-                                        let t_6 = x_222;
-                                        let t_7 = x_221;
-                                        let t_8 = x_237;
-                                        let t_9 = x_225;
-                                        let t_10 = x_223;
-                                        let t_11 = x_231;
-                                        let t_12 = x_224;
-                                        let t_13 = x_236;
-                                        let t_14 = x_232;
-                                        let t_15 = x_233;
-                                        let t_16 = x_239;
+                                        let t_0 = x_237;
+                                        let t_1 = x_239;
+                                        let t_2 = x_238;
+                                        let t_3 = x_232;
+                                        let t_4 = x_216;
+                                        let t_5 = x_226;
+                                        let t_6 = x_231;
+                                        let t_7 = x_236;
+                                        let t_8 = x_221;
+                                        let t_9 = x_219;
+                                        let t_10 = x_233;
+                                        let t_11 = x_225;
+                                        let t_12 = x_228;
+                                        let t_13 = x_224;
+                                        let t_14 = x_230;
+                                        let t_15 = x_223;
+                                        let t_16 = x_222;
                                         let t_17 = x_245;
                                         x_184 = t_0;
                                         x_185 = t_1;
@@ -66396,23 +66396,23 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                                     x_246 = l_model_writeBodyToks___closed__33();
                                     rt::check_pending_panic();
                                     {
-                                        let t_0 = x_226;
-                                        let t_1 = x_238;
-                                        let t_2 = x_230;
-                                        let t_3 = x_228;
-                                        let t_4 = x_219;
-                                        let t_5 = x_216;
-                                        let t_6 = x_222;
-                                        let t_7 = x_221;
-                                        let t_8 = x_237;
-                                        let t_9 = x_225;
-                                        let t_10 = x_223;
-                                        let t_11 = x_231;
-                                        let t_12 = x_224;
-                                        let t_13 = x_236;
-                                        let t_14 = x_232;
-                                        let t_15 = x_233;
-                                        let t_16 = x_239;
+                                        let t_0 = x_237;
+                                        let t_1 = x_239;
+                                        let t_2 = x_238;
+                                        let t_3 = x_232;
+                                        let t_4 = x_216;
+                                        let t_5 = x_226;
+                                        let t_6 = x_231;
+                                        let t_7 = x_236;
+                                        let t_8 = x_221;
+                                        let t_9 = x_219;
+                                        let t_10 = x_233;
+                                        let t_11 = x_225;
+                                        let t_12 = x_228;
+                                        let t_13 = x_224;
+                                        let t_14 = x_230;
+                                        let t_15 = x_223;
+                                        let t_16 = x_222;
                                         let t_17 = x_246;
                                         x_184 = t_0;
                                         x_185 = t_1;
@@ -66445,23 +66445,23 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                             x_247 = l_model_snapshotJoinLex___closed__3();
                             rt::check_pending_panic();
                             {
-                                let t_0 = x_226;
-                                let t_1 = x_238;
-                                let t_2 = x_230;
-                                let t_3 = x_228;
-                                let t_4 = x_219;
-                                let t_5 = x_216;
-                                let t_6 = x_222;
-                                let t_7 = x_221;
-                                let t_8 = x_237;
-                                let t_9 = x_225;
-                                let t_10 = x_223;
-                                let t_11 = x_231;
-                                let t_12 = x_224;
-                                let t_13 = x_236;
-                                let t_14 = x_232;
-                                let t_15 = x_233;
-                                let t_16 = x_239;
+                                let t_0 = x_237;
+                                let t_1 = x_239;
+                                let t_2 = x_238;
+                                let t_3 = x_232;
+                                let t_4 = x_216;
+                                let t_5 = x_226;
+                                let t_6 = x_231;
+                                let t_7 = x_236;
+                                let t_8 = x_221;
+                                let t_9 = x_219;
+                                let t_10 = x_233;
+                                let t_11 = x_225;
+                                let t_12 = x_228;
+                                let t_13 = x_224;
+                                let t_14 = x_230;
+                                let t_15 = x_223;
+                                let t_16 = x_222;
                                 let t_17 = x_247;
                                 x_184 = t_0;
                                 x_185 = t_1;
@@ -66493,23 +66493,23 @@ pub(crate) unsafe fn l_model_writeBodyToks(mut x_1: Obj) -> Obj {
                         x_248 = l_model_writeBodyToks___closed__33();
                         rt::check_pending_panic();
                         {
-                            let t_0 = x_226;
-                            let t_1 = x_238;
-                            let t_2 = x_230;
-                            let t_3 = x_228;
-                            let t_4 = x_219;
-                            let t_5 = x_216;
-                            let t_6 = x_222;
-                            let t_7 = x_221;
-                            let t_8 = x_237;
-                            let t_9 = x_225;
-                            let t_10 = x_223;
-                            let t_11 = x_231;
-                            let t_12 = x_224;
-                            let t_13 = x_236;
-                            let t_14 = x_232;
-                            let t_15 = x_233;
-                            let t_16 = x_239;
+                            let t_0 = x_237;
+                            let t_1 = x_239;
+                            let t_2 = x_238;
+                            let t_3 = x_232;
+                            let t_4 = x_216;
+                            let t_5 = x_226;
+                            let t_6 = x_231;
+                            let t_7 = x_236;
+                            let t_8 = x_221;
+                            let t_9 = x_219;
+                            let t_10 = x_233;
+                            let t_11 = x_225;
+                            let t_12 = x_228;
+                            let t_13 = x_224;
+                            let t_14 = x_230;
+                            let t_15 = x_223;
+                            let t_16 = x_222;
                             let t_17 = x_248;
                             x_184 = t_0;
                             x_185 = t_1;

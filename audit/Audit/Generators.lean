@@ -3,8 +3,6 @@ import LeanRustGen.Embed.rusuna.h19a5e6a0406f9184.model
 
 open Plausible model
 
-deriving instance DecidableEq for Except
-
 deriving instance Arbitrary, Shrinkable for Value, Direction, Kind, Comparison, AggregateOp, Leaf, RootKind, Operand
 
 def genOf (xs : List String) : Gen String := do

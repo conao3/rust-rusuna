@@ -177,7 +177,7 @@ broken versions. `lake -d audit build --wfail` fails when no broken version of a
 is refuted, when a broken version satisfies every theorem but changes the output (a
 hole), or when no input satisfies a theorem's hypotheses.
 
-The audit covers forty-two functions: 266 broken versions, 182 refuted, 23 with the same output
+The audit covers forty-two functions: 266 broken versions, 194 refuted, 11 with the same output
 on every input tried, 61 that do not typecheck, no hole, no untested version and no timeout.
 
 - Properties: `quoteChars` and `quoteStringChars` (`unquote_quote`, `unquote_quoteChars`: reading a quoted name
@@ -204,8 +204,8 @@ on every input tried, 61 that do not typecheck, no hole, no untested version and
 - `capLimit` uses `capLimit_cap`, `capLimit_user` and `capLimit_choice` (at most the
   permission's limit, at most the query's, and one of the two). `limitScan`, `listScan`,
   `limitNodes` and `listChildren` use `limitScan_exact`, `listScan_array`, `listScan_other`,
-  `limitNodes_limit`, `listChildren_limits` and `listChildren_other`; every mutation that drops
-  the bound is refuted. `resolve_limits` follows from the final validator `queryLimited` in
+  `limitNodes_limit` and `listChildren_limits`; every mutation that drops the bound is refuted.
+  `listChildren_other` proves full child-list equality for non-aggregate kinds. `resolve_limits` follows from the final validator `queryLimited` in
   `resolve`.
 - `appendCondition` and `addPermission` use `appendCondition_exact` and
   `addPermission_condition`: all three mutations are refuted, including returning the
@@ -213,7 +213,9 @@ on every input tried, 61 that do not typecheck, no hole, no untested version and
   instances supply constant failing scans and errors to the mutator.
 - `resolveExpressions`, `resolveFilter`, `resolveOrder`, `resolveScan`,
   `resolveNodes`, `resolveSelection` and `runSelection` use the Boolean acceptance
-  equalities. An audit-only `Inhabited (Except Error Compiled)`
+  equalities. `resolveOrder_error` also requires every ordering failure to report
+  `unknownField` with the table name and the first order field for which `findColumn`
+  returns `none`. An audit-only `Inhabited (Except Error Compiled)`
   supplies an error result so the `runSelection` audit checks unconditional rejection.
 
 A function added to the block gets a theorem and an `#assay` line in the same change, or
@@ -271,11 +273,13 @@ leanassay compares outputs only for types with `DecidableEq`. The audit implemen
 `DecidableEq Predicate` from `predicateEq_iff` and a constructor comparison for `Scan`.
 `Expression`, `Node`, `Query` and `Selection` have no instance. The surveys use
 predicate and scan comparisons where available and the output of `runSelection`
-or `run` for opaque plans, with `DecidableEq` for `Except`. Output comparisons without a usable equality instance are counted as untested.
+or `run` for opaque plans, with leanassay's low-priority `DecidableEq` for `Except`.
+Output comparisons without a usable equality instance are counted as untested.
 The hand-written generators retain the small name vocabulary.
 `Audit.AcceptanceGenerators` uses the existing `genTable` for standalone `Table`
-arguments of the acceptance lemmas; schema and selection generators are shared
-unchanged with the emission and permission surveys.
+arguments of the acceptance lemmas. Standalone order lists contain up to three items
+with fields drawn from the table vocabulary and a missing name. Schema and selection
+generators are shared with the emission and permission surveys.
 
 The lexical helpers `comparisonText`, `aggregateText`, `leafLex`, `offsetLex`,
 `emptyLeaf`, `emptyField`, `emptyFields`, `emptyRow` and `resultLex` return text or
@@ -286,7 +290,7 @@ aggregate selection contexts; their uses are covered by the resolution survey an
 rejection tests. Value traversal, erasure and declared-reference helpers state and
 support the preservation theorems; they are not independent acceptance checks.
 
-The reported properties are thirteen independent properties, stated by twenty-four boundary
+The reported properties are fourteen independent properties, stated by twenty-five boundary
 theorems; thirty-six boundary conditions restated next to the implementation; and zero variable-free
 checks. `PROOFS.md` lists every counted statement verbatim. Intermediate value,
 declaration and permission traversal lemmas support those properties and are not counted

@@ -10,8 +10,8 @@
         {
           "name": "rusuna::compiler::model",
           "source": "src/compiler.rs",
-          "hash": "45655c97aea4ff9432d309e3f9fca1a68642bbe5ea7418c7f7e1a09e212b2669",
-          "files": [".leanfran/rust/cache/45655c97aea4ff9432d309e3f9fca1a68642bbe5ea7418c7f7e1a09e212b2669.rs"]
+          "hash": "fb3c31304f97a07102e5adf44906743ed4bb252ef0eea65fcdd19e499f490f48",
+          "files": [".leanfran/rust/cache/fb3c31304f97a07102e5adf44906743ed4bb252ef0eea65fcdd19e499f490f48.rs"]
         }
       ],
       "files": []

@@ -1727,6 +1727,22 @@ leanfran::lean! {
         · simp_all [Except.isOk, Except.toBool]
         · split <;> simp_all [Except.isOk, Except.toBool, acceptsOrder]
 
+    theorem resolveOrder_error (table : Table) (order : List Order) :
+        match resolveOrder table order with
+        | .ok _ => True
+        | .error e =>
+          ((order.find? fun o => (findColumn table o.field).isNone).map
+            fun o => Error.unknownField table.name o.field) = some e := by
+      induction order with
+      | nil => trivial
+      | cons o os ih =>
+        cases h : findColumn table o.field with
+        | none => simp [resolveOrder, List.find?, h]
+        | some column =>
+          cases hr : resolveOrder table os with
+          | ok _ => simp [resolveOrder, h, hr]
+          | error _ => simpa [resolveOrder, List.find?, h, hr] using ih
+
     theorem resolveScan_accepts (schema : Schema) (table : Table) (body : Body) (arguments : List (String × Value))
         (conds : Option (Expression String Value)) (order : List Order) (limit offset : Option Nat) :
         (resolveScan schema table body arguments conds order limit offset).isOk =

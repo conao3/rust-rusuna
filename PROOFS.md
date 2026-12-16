@@ -8,7 +8,7 @@ the compiler in `rusuna`. PostgreSQL execution and subscription polling in
 
 ## Independent properties
 
-Thirteen properties, expressed by twenty-four boundary statements. `resolve_tables` is a
+Fourteen properties, expressed by twenty-five boundary statements. `resolve_tables` is a
 consequence of the scan condition property, not an additional independent property.
 `resolve_permissions`, the intermediate traversal lemmas and the pre-permission
 `resolveSelection` lemmas support these same properties.
@@ -123,6 +123,15 @@ theorem resolve_tables (schema : Schema) (session : Session) (root : Selection)
     (query : Query) (h : resolve schema session root = .ok query) (role : session.role ≠ "admin") :
     ∀ scan ∈ allScans query, ∃ permission ∈ schema.permissions,
       permission.role = session.role ∧ permission.target = scan.name
+```
+
+```lean
+theorem resolveOrder_error (table : Table) (order : List Order) :
+    match resolveOrder table order with
+    | .ok _ => True
+    | .error e =>
+      ((order.find? fun o => (findColumn table o.field).isNone).map
+        fun o => Error.unknownField table.name o.field) = some e
 ```
 
 The row limit property concerns the sites Hasura v2.51.6 bounds by a select permission's
