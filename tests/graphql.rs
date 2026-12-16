@@ -186,6 +186,44 @@ fn undefined_optional_variables_are_omitted_and_null_overrides_defaults() {
 }
 
 #[test]
+fn repeated_native_and_function_fields_must_use_the_same_arguments() {
+    for (sdl, source, first, second) in [
+        (
+            include_str!("fixtures/natives.graphql"),
+            "article_search",
+            "min_id: 1",
+            "min_id: 2",
+        ),
+        (
+            include_str!("fixtures/functions.graphql"),
+            "search_articles",
+            "search: \"first\"",
+            "search: \"second\"",
+        ),
+    ] {
+        let schema = rusuna::Schema::from_sdl(sdl).unwrap();
+        let admin = rusuna::Session::new("admin");
+        let compile = |query: &str| schema.compile(query, &json!({}), None, &admin);
+        let conflict = compile(&format!(
+            "{{ result: {source}({first}) {{ id }} result: {source}({second}) {{ title }} }}"
+        ))
+        .unwrap_err();
+        assert!(matches!(
+            conflict,
+            rusuna::Error::Document { message, .. } if message.contains("conflicting fields")
+        ));
+        let combined = compile(&format!(
+            "{{ result: {source}({first}) {{ id }} result: {source}({first}) {{ title }} }}"
+        ))
+        .unwrap();
+        assert_eq!(
+            combined,
+            compile(&format!("{{ result: {source}({first}) {{ id title }} }}")).unwrap()
+        );
+    }
+}
+
+#[test]
 fn aliases_multiple_roots_and_repeated_fragment_fields_are_collected() {
     let schema = common::schema();
     let query =

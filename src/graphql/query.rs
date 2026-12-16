@@ -552,6 +552,7 @@ fn merge(fields: &mut Vec<Selection>, field: Selection, pos: Pos) -> Result<(), 
             || existing.order_by != field.order_by
             || existing.limit != field.limit
             || existing.offset != field.offset
+            || existing.arguments != field.arguments
             || existing.mutation != field.mutation
             || existing.primary_key != field.primary_key
         {

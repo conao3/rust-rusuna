@@ -113,6 +113,21 @@ fn properties(value: &Json) -> impl Iterator<Item = (&str, &Json)> {
         .map(|(name, value)| (name.as_str(), value))
 }
 
+fn json_response(content: &Json) -> Option<&Json> {
+    properties(content)
+        .filter_map(|(name, definition)| {
+            let schema = definition.get("schema")?;
+            let lower = name.to_ascii_lowercase();
+            let standard = lower == "application/json";
+            let vendor = lower.split_once('/').is_some_and(|(kind, subtype)| {
+                !kind.is_empty() && subtype.len() > 5 && subtype.ends_with("+json")
+            });
+            (standard || vendor).then_some((standard, name, schema))
+        })
+        .min_by_key(|(standard, name, _)| (!standard, *name))
+        .map(|(_, _, schema)| schema)
+}
+
 fn required(schema: &Json, property: &str) -> bool {
     schema["required"]
         .as_array()
@@ -393,13 +408,13 @@ impl<'a> Importer<'a> {
         }
         for &(_, response) in &success {
             let response = resolve(self.document, response)?;
-            if let Some(json) = response["content"].get("application/json") {
-                let schema = resolve(self.document, &json["schema"])?;
+            if let Some(json) = json_response(&response["content"]) {
+                let schema = resolve(self.document, json)?;
                 let not_found = object_properties(schema).is_some()
                     && method == "get"
                     && responses.get("404").is_some();
                 let ty = self.types.convert(
-                    &json["schema"],
+                    json,
                     &format!("{stem}Response"),
                     Direction::Output,
                     !not_found,
@@ -412,5 +427,29 @@ impl<'a> Importer<'a> {
                 .convert(&Json::Null, "", Direction::Output, false)?,
             false,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_response;
+    use serde_json::json;
+
+    #[test]
+    fn json_responses_prefer_a_standard_schema_then_choose_a_vendor_schema() {
+        let standard = json!({
+            "application/vnd.example+json": {"schema": {"type": "object"}},
+            "Application/JSON": {"schema": {"type": "string"}},
+        });
+        assert_eq!(json_response(&standard).unwrap()["type"], "string");
+
+        let vendor = json!({
+            "application/json": {},
+            "text/plain": {"schema": {"type": "string"}},
+            "application/vnd.second+json": {"schema": {"type": "integer"}},
+            "application/vnd.first+json": {"schema": {"type": "object"}},
+        });
+        assert_eq!(json_response(&vendor).unwrap()["type"], "object");
+        assert!(json_response(&json!({"text/plain": {"schema": {"type": "string"}}})).is_none());
     }
 }

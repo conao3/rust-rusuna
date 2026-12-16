@@ -91,6 +91,11 @@ enum SchemaCommand {
         #[arg(long)]
         port: Option<String>,
     },
+    #[command(about = "Validate mapping SDL and list the roles it declares")]
+    CheckSdl {
+        #[arg(long, value_parser = input)]
+        schema: String,
+    },
     #[command(about = "Expand mapping SDL into a GraphQL schema")]
     ExpandSdl {
         #[arg(long)]
@@ -106,7 +111,7 @@ enum QueryCommand {
     CompileSql {
         #[arg(long)]
         role: String,
-        #[arg(long, default_value = "{}", value_parser = variables)]
+        #[arg(long, default_value = "{}", value_parser = session)]
         session: Json,
         #[arg(long, value_parser = input)]
         schema: String,
@@ -126,12 +131,21 @@ fn input(value: &str) -> Result<String, String> {
     }
 }
 
-fn variables(value: &str) -> Result<Json, String> {
-    let value: Json = serde_json::from_str(&input(value)?).map_err(|e| e.to_string())?;
+fn json_object(value: &str, name: &str) -> Result<Json, String> {
+    let value: Json =
+        serde_json::from_str(&input(value)?).map_err(|e| format!("invalid {name} JSON: {e}"))?;
     if !value.is_object() {
-        return Err("variables must be a JSON object".into());
+        return Err(format!("{name} must be a JSON object"));
     }
     Ok(value)
+}
+
+fn variables(value: &str) -> Result<Json, String> {
+    json_object(value, "variables")
+}
+
+fn session(value: &str) -> Result<Json, String> {
+    json_object(value, "session")
 }
 
 fn triggers(value: &str) -> Result<Triggers, String> {
@@ -207,6 +221,9 @@ fn execute(command: Command) -> Result<Json, Error> {
             .map(|sdl| json!({"Sdl": sdl}))
             .map_err(Error::Wsdl),
         Command::Schema {
+            command: SchemaCommand::CheckSdl { schema },
+        } => Ok(json!({"Roles": Schema::from_sdl(&schema)?.roles()})),
+        Command::Schema {
             command: SchemaCommand::ExpandSdl { schema, role },
         } => Ok(json!({"Sdl": Schema::from_sdl(&schema)?.expanded_sdl(&role)?})),
         Command::Query {
@@ -243,6 +260,17 @@ fn output(value: &Json, format: Output) -> String {
             if let Some(text) = value.get("Sdl").or_else(|| value.get("Sql")) {
                 return text.as_str().unwrap().trim_end().into();
             }
+            if let Some(roles) = value.get("Roles").and_then(Json::as_array) {
+                let rows = roles.iter().map(|role| role.as_str().unwrap());
+                return if matches!(format, Output::Table) {
+                    std::iter::once("Role")
+                        .chain(rows)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    rows.collect::<Vec<_>>().join("\n")
+                };
+            }
             let rows = value["Fields"]
                 .as_array()
                 .unwrap()
@@ -274,6 +302,7 @@ fn main() -> ExitCode {
                 "schema",
                 "query",
                 "events",
+                "check-sdl",
                 "expand-sdl",
                 "import-openapi",
                 "import-wsdl",

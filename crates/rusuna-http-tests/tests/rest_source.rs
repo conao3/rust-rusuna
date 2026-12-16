@@ -225,8 +225,12 @@ async fn upstream(
             return (StatusCode::TOO_MANY_REQUESTS, "try again").into_response();
         }
         "/typed" => {
-            json!({"id": 18, "label": "kept", "required": null, "integer": "1", "smallFloat": 0.5, "text": 17,
-            "date": "2026-11-28T00:00:00Z", "stopped": false, "status": "draft", "@meta": {"arbitrary": [null, true]}})
+            return (
+                [(header::CONTENT_TYPE, "application/vnd.inventory+json")],
+                AxumJson(json!({"id": 18, "label": "kept", "required": null, "integer": "1", "smallFloat": 0.5, "text": 17,
+                "date": "2026-11-28T00:00:00Z", "stopped": false, "status": "draft", "@meta": {"arbitrary": [null, true]}})),
+            )
+                .into_response();
         }
         "/typed-list" => {
             json!([{"id": 1, "label": "good", "required": 2}, {"id": "B", "required": 4}, null])

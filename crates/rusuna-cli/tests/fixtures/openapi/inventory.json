@@ -120,7 +120,7 @@
     "responses": {
       "Inventory": {
         "description": "Inventory record",
-        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Inventory"}}}
+        "content": {"application/vnd.inventory+json": {"schema": {"$ref": "#/components/schemas/Inventory"}}}
       }
     },
     "requestBodies": {

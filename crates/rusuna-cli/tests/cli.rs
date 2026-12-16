@@ -97,6 +97,7 @@ fn all_help_levels_and_version_succeed() {
     for args in [
         vec!["help"],
         vec!["schema", "help"],
+        vec!["schema", "check-sdl", "help"],
         vec!["schema", "expand-sdl", "help"],
         vec!["schema", "import-openapi", "help"],
         vec!["schema", "import-wsdl", "help"],
@@ -108,6 +109,76 @@ fn all_help_levels_and_version_succeed() {
         let result = run(&args);
         assert!(result.status.success(), "{args:?}: {:?}", result.stderr);
         assert!(!result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn schema_check_lists_all_roles_and_rejects_invalid_mappings() {
+    let schema = r#"
+        type A @table(name: "a") @permission(role: "writer", columns: ["id"], where: {}) {
+            id: Int!
+        }
+        type Query {
+            rows: [A!]! @list
+            status: Int @rest(source: "api", path: "/status", roles: ["reader", "writer"])
+        }
+    "#;
+    let args = ["schema", "check-sdl", "--schema", schema];
+    let output = run(&args);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stderr.is_empty());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"Roles": ["admin", "reader", "writer"]})
+    );
+    for (format, expected) in [
+        ("text", "admin\nreader\nwriter\n"),
+        ("table", "Role\nadmin\nreader\nwriter\n"),
+    ] {
+        let mut args = args.to_vec();
+        args.extend(["--output", format]);
+        let output = run(&args);
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
+    let file = format!(
+        "file://{}/../../tests/fixtures/schema.graphql",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let output = run(&["schema", "check-sdl", "--schema", &file, "--output", "text"]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(output.stdout, b"admin\n");
+
+    let invalid = r#"type A @table(name: "a") { id: Int! } type Query { rows: [A!]! }"#;
+    let output = run(&["schema", "check-sdl", "--schema", invalid]);
+    assert_eq!(output.status.code(), Some(254));
+    assert!(output.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(error["Error"].is_string());
+}
+
+#[test]
+fn compilation_diagnoses_the_invalid_json_option() {
+    for (option, message) in [
+        ("--variables", "variables must be a JSON object"),
+        ("--session", "session must be a JSON object"),
+    ] {
+        let output = run(&[
+            "query",
+            "compile-sql",
+            "--role",
+            "admin",
+            "--schema",
+            SDL,
+            "--query",
+            "{ rows { id } }",
+            option,
+            "[]",
+        ]);
+        assert_eq!(output.status.code(), Some(252));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
     }
 }
 

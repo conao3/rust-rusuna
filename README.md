@@ -1624,6 +1624,7 @@ Ctrl-C stops the server, then the worker after its deliveries in progress.
 ```sh
 nix run . -- schema import-openapi crates/rusuna-cli/tests/fixtures/openapi/petstore.yaml --source petstore --role reader
 nix run . -- schema import-wsdl crates/rusuna-cli/tests/fixtures/wsdl/country.wsdl --source countryinfo --role anonymous --query '*'
+nix run . -- schema check-sdl --schema file://tests/fixtures/schema.graphql
 nix run . -- schema expand-sdl --role admin --schema file://tests/fixtures/schema.graphql --output text
 nix run . -- query compile-sql --role admin --schema file://tests/fixtures/schema.graphql --query file://tests/fixtures/queries/a.graphql
 nix run . -- query compile-sql --role user --session '{"user_id":3}' --schema file://tests/fixtures/permissions.graphql --query '{ article { id } }'
@@ -1641,12 +1642,20 @@ expansion and the migration are raw text; query text is tab-separated and table 
 Exit codes are 0 for success, 252 for command syntax or parameter errors, 254 for SDL or
 query errors, 2 for import errors, and 255 for other failures. Diagnostics go to stderr.
 
+Use `schema check-sdl --schema <mapping>` in a pre-commit check or CI to validate mapping
+SDL without a database or upstream services. It reports the available roles in sorted
+order, including `admin`: JSON returns a `Roles` array, text prints one role per line,
+and table adds a `Role` header. It checks mapping rules, not database objects or
+upstream API behavior.
+
 `schema import-openapi <path> --source <name>` reads an OpenAPI 3.0 or 3.1 document
 in JSON or YAML and prints raw mapping SDL. Use repeated `--role` flags to grant
 access to roles in addition to `admin` and repeated `--include-tag` flags to keep
 operations with any of those tags. Configure a `RestSource` with the same name and
 the base URL when building the GraphQL schema. The SDL begins with a list of
-skipped operations and parameters when applicable. Import errors exit with code 2.
+skipped operations and parameters when applicable. A successful response uses the
+`application/json` schema if present, otherwise a schema from a `+json` media type.
+Import errors exit with code 2.
 The Petstore fixture comes from the [OpenAPI Initiative's Petstore example](https://github.com/OAI/OpenAPI-Specification/blob/main/_archive_/schemas/v3.0/pass/petstore.yaml).
 
 `schema import-wsdl <path> --source <name>` reads a WSDL 1.1 file and prints raw

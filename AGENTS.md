@@ -24,8 +24,9 @@ Release; don't push release tags by hand.
   `SqlPart::Argument`, and text the subscription multiplexer cannot read is rejected.
 - `src/graphql.rs` and `src/graphql/`: SDL loading, deterministic expansion, typed GraphQL
   parsing with async-graphql-parser 7 and conversion to `Selection`.
-- `crates/rusuna-cli/`: the clap CLI `rusuna` (not published): `schema expand-sdl`,
-  `schema import-openapi`, `schema import-wsdl`, `query compile-sql` and `events generate-migration`.
+- `crates/rusuna-cli/`: the clap CLI `rusuna` (not published): `schema check-sdl`,
+  `schema expand-sdl`, `schema import-openapi`, `schema import-wsdl`,
+  `query compile-sql` and `events generate-migration`.
 - `crates/rusuna-server/`: published server library. The default features are `postgres`
   and `axum`. `axum` enables `graphql`, and `events` enables `postgres`. Run
   `make check-server-features` to check the feature combinations.
