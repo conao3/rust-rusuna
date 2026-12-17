@@ -8,5 +8,6 @@ instance : Arbitrary Table := ⟨do
   pure { table with body }⟩
 instance : Shrinkable Table := ⟨fun _ => []⟩
 
-instance : Arbitrary (List Order) := ⟨genList 3 (do
-  pure { field := (← genOf ["a", "b", "c", "missing"]), direction := (← Arbitrary.arbitrary) })⟩
+instance : Arbitrary Order := ⟨do
+  pure { field := (← genOf ["a", "b", "c", "missing"]), direction := (← Arbitrary.arbitrary) }⟩
+instance : Shrinkable Order := ⟨fun _ => []⟩
