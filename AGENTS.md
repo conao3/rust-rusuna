@@ -203,7 +203,8 @@ on every input tried, 61 stillborn (fail to typecheck or raise an error when run
   `sourceFits` uses `sourceFits_iff`; `sourceDeclared` and `tableBodies` use
   `sourceDeclared_iff` and `tableBodies_iff`; `resolveSource` uses `resolveSource_exact`.
   `Audit.AcceptanceGenerators` gives standalone tables random bodies so that these reach
-  statements.
+  statements. `Audit.Generators` samples standalone argument lists with `genArguments`,
+  using the name sequences `[]`, `["p"]`, `["q"]` and `["p", "q"]`.
 - `capLimit` uses `capLimit_cap`, `capLimit_user` and `capLimit_choice` (at most the
   permission's limit, at most the query's, and one of the two). `limitScan`, `listScan`,
   `limitNodes` and `listChildren` use `limitScan_exact`, `listScan_array`, `listScan_other`,
