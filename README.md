@@ -1830,7 +1830,7 @@ Conditions written a second time, as an equivalence next to the definition:
 | `resolveWrite_returning_conditions` | Relationship and predicate scans in returning carry their read permission conditions. |
 | `resolveSelection_accepts`, `runSelection_accepts` | Pre-permission resolution and compilation succeed exactly when the Boolean `acceptsSelection` accepts the schema and selection. |
 
-[leanassay](https://github.com/conao3/lean-leanassay/tree/bec28b8c18267608db23af7d22b989170011a2d2) checks which theorems rule out
+[leanassay](https://github.com/conao3/lean-leanassay/tree/da091b2d76c449ecb2894de1e7f9650c5a2edb0f) checks which theorems rule out
 broken implementations: the audit covers forty-two functions, with 266 mutations, 194 killed,
 11 equivalent on the sampled inputs, 61 stillborn, zero holes, zero untested and zero timed out.
 There are fourteen independent properties (twenty-five principal theorem statements), thirty-six

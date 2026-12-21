@@ -1,4 +1,4 @@
-import Assay
+import Leanassay
 import LeanRustGen.Embed.rusuna.h19a5e6a0406f9184.model
 
 open Plausible model
