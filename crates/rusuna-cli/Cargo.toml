@@ -19,7 +19,7 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 heck = "0.5"
 percent-encoding = "2"
-quick-xml = "0.42"
+quick-xml = "0.43"
 rusuna = { workspace = true }
 rusuna-server = { workspace = true, features = ["events"] }
 serde_json = { workspace = true }
