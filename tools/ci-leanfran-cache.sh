@@ -12,7 +12,7 @@ save)
 	nix-store --export "$path" | zstd -q -f -o "$dir/leanfran.nar.zst"
 	;;
 restore)
-	xargs nix-store --realise <"$dir/references" >/dev/null
+	xargs -r nix-store --realise <"$dir/references" >/dev/null
 	zstd -q -dc "$dir/leanfran.nar.zst" | nix-store --import >/dev/null
 	;;
 *)

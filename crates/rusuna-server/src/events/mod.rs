@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::time::Duration;
 
-/// The errors of this crate.
+/// The errors of this module.
 #[derive(Debug)]
 pub enum Error {
     /// A trigger, cron or delivery definition is invalid.

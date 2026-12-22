@@ -2,6 +2,7 @@
 check:
 	nix fmt -- --ci
 	$(MAKE) check-server-features
+	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 	cargo test -p rusuna-server --no-default-features --features axum --test countryinfo --test pokeapi --test rest_only
 	cargo clippy --workspace --all-targets --features rusuna-http-tests/events -- -D warnings
 	cargo clippy --all-targets --manifest-path bench/Cargo.toml -- -D warnings

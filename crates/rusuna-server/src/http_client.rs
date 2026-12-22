@@ -1,4 +1,4 @@
-//! The HTTP client of rusuna: hyper 1 with rustls on the ring provider and the webpki root
+//! The HTTP client of rusuna: hyper 1 with rustls on the aws-lc-rs provider and the webpki root
 //! certificates, so it builds without OpenSSL or CMake.
 //!
 //! The event worker uses it for webhooks. The GraphQL resolvers use it for remote schemas
