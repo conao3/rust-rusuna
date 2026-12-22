@@ -346,8 +346,24 @@ impl<'a> Schemas<'a> {
         members: &mut Vec<Member<'a>>,
         depth: usize,
     ) -> Result<(), String> {
+        let mut active = std::collections::HashSet::new();
+        self.collect_inner(decl, occurs, members, depth, &mut active)
+    }
+
+    fn collect_inner(
+        &self,
+        decl: Decl<'a>,
+        occurs: Occurs,
+        members: &mut Vec<Member<'a>>,
+        depth: usize,
+        active: &mut std::collections::HashSet<(usize, String, String)>,
+    ) -> Result<(), String> {
+        const MAX_MEMBERS: usize = 4_096;
         if depth >= MAX_DEPTH {
             return Err("cyclic or excessively nested XSD group or extension".into());
+        }
+        if members.len() > MAX_MEMBERS {
+            return Err("XSD group expansion exceeded member limit".into());
         }
         for node in decl
             .node
@@ -402,7 +418,7 @@ impl<'a> Schemas<'a> {
                     occurs.choice |= node.name.local == "choice";
                     occurs.optional |= occurs.choice;
                     if !occurs.prohibited {
-                        self.collect(child, occurs, members, depth + 1)?;
+                        self.collect_inner(child, occurs, members, depth + 1, active)?;
                     }
                 }
                 "group" | "attributeGroup" => {
@@ -411,10 +427,17 @@ impl<'a> Schemas<'a> {
                     } else {
                         "attributeGroup"
                     };
-                    let group = self.definition(kind, &child.qname("ref")?)?;
+                    let qname = child.qname("ref")?;
+                    let group = self.definition(kind, &qname)?;
                     let occurs = occurs.with(node)?;
                     if !occurs.prohibited {
-                        self.collect(group, occurs, members, depth + 1)?;
+                        let key = (group.schema.len(), kind.to_string(), format!("{}:{}", qname.namespace, qname.local));
+                        if !active.insert(key.clone()) {
+                            return Err("cyclic XSD group reference".into());
+                        }
+                        let res = self.collect_inner(group, occurs, members, depth + 1, active);
+                        active.remove(&key);
+                        res?;
                     }
                 }
                 "simpleContent" | "complexContent" => {
@@ -430,7 +453,7 @@ impl<'a> Schemas<'a> {
                             if base.node.is(XSD, "complexType")
                                 && (simple || extension.is_some()) =>
                         {
-                            self.collect(base, occurs, members, depth + 1)?;
+                            self.collect_inner(base, occurs, members, depth + 1, active)?;
                         }
                         _ if simple => members.push(Member {
                             name: Name::new("", "value"),
@@ -444,7 +467,7 @@ impl<'a> Schemas<'a> {
                         }),
                         _ => {}
                     }
-                    self.collect(content, occurs, members, depth + 1)?;
+                    self.collect_inner(content, occurs, members, depth + 1, active)?;
                 }
                 _ => {}
             }

@@ -15,8 +15,8 @@ use std::process::ExitCode;
     propagate_version = true
 )]
 struct Cli {
-    #[arg(long, global = true, value_enum, default_value = "json")]
-    output: Output,
+    #[arg(long, global = true, value_enum)]
+    output: Option<Output>,
     #[arg(long, global = true, overrides_with = "no_debug")]
     debug: bool,
     #[arg(long, global = true, overrides_with = "debug")]
@@ -296,7 +296,8 @@ fn output(value: &Json, format: Output) -> String {
 
 fn main() -> ExitCode {
     let mut args: Vec<_> = std::env::args_os().collect();
-    if args.last().is_some_and(|v| v == "help")
+    if args.len() >= 2
+        && args.last().is_some_and(|v| v == "help")
         && args[1..args.len() - 1].iter().all(|v| {
             [
                 "schema",
@@ -325,16 +326,18 @@ fn main() -> ExitCode {
             return ExitCode::from(code);
         }
     };
-    let format = if matches!(
-        &cli.command,
-        Command::Schema {
-            command: SchemaCommand::ImportOpenapi { .. } | SchemaCommand::ImportWsdl { .. }
+    let format = cli.output.unwrap_or_else(|| {
+        if matches!(
+            &cli.command,
+            Command::Schema {
+                command: SchemaCommand::ImportOpenapi { .. } | SchemaCommand::ImportWsdl { .. }
+            }
+        ) {
+            Output::Text
+        } else {
+            Output::Json
         }
-    ) {
-        Output::Text
-    } else {
-        cli.output
-    };
+    });
     match execute(cli.command) {
         Ok(value) => {
             if writeln!(io::stdout().lock(), "{}", output(&value, format)).is_err() {
