@@ -231,7 +231,7 @@ pub async fn execute(pool: &PgPool, fields: &[CompiledField]) -> Result<Map<Stri
                 data.insert(field.response_key.clone(), value);
             }
             Err(error) => {
-                transaction.rollback().await?;
+                let _ = transaction.rollback().await;
                 return Err(error);
             }
         }

@@ -157,6 +157,7 @@ struct Root {
 pub struct Parts {
     query: Object,
     query_name: String,
+    has_query_fields: bool,
     mutation: Option<Object>,
     mutation_name: String,
     subscription: Option<Subscription>,
@@ -428,6 +429,7 @@ impl Builder {
         });
         let mut query = Object::new(&query_name);
         let mut mutation = Object::new(&mutation_name);
+        let mut has_query_fields = false;
         let mut has_mutation = false;
         let mut subscription = Subscription::new(&subscription_name);
         let mut has_subscription = false;
@@ -469,6 +471,7 @@ impl Builder {
                             has_mutation = true;
                             mutation = mutation.field(resolver);
                         } else {
+                            has_query_fields = true;
                             query = query.field(resolver);
                             roots.insert(root.definition.name.node.to_string(), root);
                         }
@@ -536,22 +539,8 @@ impl Builder {
                 _ => {}
             }
         }
-        if roots.is_empty()
-            && attached.query.is_empty()
-            && shared
-                .schema
-                .rest_catalog()
-                .fields
-                .iter()
-                .any(|((owner, _), field)| owner == &mutation_name && field.serves(&shared.role))
-        {
-            query = query.field(Field::new(
-                "_empty",
-                TypeRef::named_nn(TypeRef::BOOLEAN),
-                |_| FieldFuture::Value(Some(FieldValue::value(true))),
-            ));
-        }
         for field in attached.query {
+            has_query_fields = true;
             query = query.field(field);
         }
         for field in attached.mutation {
@@ -562,6 +551,7 @@ impl Builder {
         Ok(Parts {
             query,
             query_name,
+            has_query_fields,
             mutation: has_mutation.then_some(mutation),
             mutation_name,
             subscription: has_subscription.then_some(subscription),
@@ -589,6 +579,7 @@ impl Parts {
     }
 
     pub fn query_field(mut self, field: Field) -> Self {
+        self.has_query_fields = true;
         self.query = self.query.field(field);
         self
     }
@@ -619,7 +610,14 @@ impl Parts {
             .and_then(|root| root_field(&self.shared, root))
     }
 
-    pub fn register(self, mut builder: SchemaBuilder) -> SchemaBuilder {
+    pub fn register(mut self, mut builder: SchemaBuilder) -> SchemaBuilder {
+        if !self.has_query_fields {
+            self.query = self.query.field(Field::new(
+                "_empty",
+                TypeRef::named_nn(TypeRef::BOOLEAN),
+                |_| FieldFuture::Value(Some(FieldValue::value(true))),
+            ));
+        }
         builder = builder.register(self.query);
         if let Some(mutation) = self.mutation {
             builder = builder.register(mutation);
@@ -1019,10 +1017,7 @@ impl Slot {
             state.failed = true;
             #[cfg(feature = "postgres")]
             if let Some(transaction) = state.transaction.take() {
-                transaction
-                    .rollback()
-                    .await
-                    .map_err(|e| execution_error(&e.into()))?;
+                let _ = transaction.rollback().await;
             }
         }
         result
@@ -1303,17 +1298,16 @@ impl Extension for ExecutionExtension {
         }
         #[cfg(feature = "postgres")]
         if let Some(transaction) = transaction {
-            let result = if response.errors.is_empty() {
-                transaction.commit().await
+            if response.errors.is_empty() {
+                if let Err(error) = transaction.commit().await {
+                    response.data = Value::Null;
+                    response
+                        .errors
+                        .push(ServerError::new(error.to_string(), None));
+                }
             } else {
                 response.data = Value::Null;
-                transaction.rollback().await
-            };
-            if let Err(error) = result {
-                response.data = Value::Null;
-                response
-                    .errors
-                    .push(ServerError::new(error.to_string(), None));
+                let _ = transaction.rollback().await;
             }
         }
         response

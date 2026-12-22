@@ -9,7 +9,7 @@ use sqlx::postgres::{PgArguments, PgConnection, PgPool, PgTypeInfo};
 use sqlx::{Arguments, AssertSqlSafe, Either, Executor, Row, SqlSafeStr, Statement};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 
@@ -296,9 +296,35 @@ pub type Outcome = Result<Json, Arc<Error>>;
 
 type Key = (String, String);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Digest {
+    len: usize,
+    a: u64,
+    b: u64,
+}
+
+impl Digest {
+    fn of_json(value: &Json) -> Self {
+        let bytes = serde_json::to_vec(value).unwrap_or_default();
+        let mut a = 0xcbf2_9ce4_8422_2325u64;
+        let mut b = 0x9e37_79b9_7f4a_7c15u64;
+        for &byte in &bytes {
+            a ^= u64::from(byte);
+            a = a.wrapping_mul(0x0100_0000_01b3);
+            b = b.rotate_left(7) ^ u64::from(byte);
+            b = b.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        }
+        Self {
+            len: bytes.len(),
+            a,
+            b,
+        }
+    }
+}
+
 struct Member {
     arguments: Json,
-    last: Option<Result<Json, String>>,
+    last: Option<Result<Digest, String>>,
     sender: watch::Sender<Option<Outcome>>,
 }
 
@@ -354,7 +380,7 @@ impl Subscriptions {
     }
 
     pub fn stats(&self) -> SubscriptionStats {
-        let groups = self.inner.groups.lock().unwrap();
+        let groups = self.inner.groups.lock().unwrap_or_else(PoisonError::into_inner);
         SubscriptionStats {
             groups: groups.len(),
             subscriptions: groups.values().map(|g| g.members.len()).sum(),
@@ -375,7 +401,7 @@ impl Subscriptions {
             .inner
             .groups
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&key)
             .map(|group| group.multiplexed.clone());
         let mut conn = self.inner.pool.acquire().await?;
@@ -394,10 +420,10 @@ impl Subscriptions {
         receiver.mark_changed();
         let member = Member {
             arguments,
-            last: Some(Ok(first)),
+            last: Some(Ok(Digest::of_json(&first))),
             sender,
         };
-        let mut groups = self.inner.groups.lock().unwrap();
+        let mut groups = self.inner.groups.lock().unwrap_or_else(PoisonError::into_inner);
         let group = groups.entry(key.clone()).or_insert_with(|| {
             let group = Group {
                 generation: id,
@@ -445,7 +471,7 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        let mut groups = self.inner.groups.lock().unwrap();
+        let mut groups = self.inner.groups.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(group) = groups.get_mut(&self.key) {
             group.members.remove(&self.id);
             if group.members.is_empty() {
@@ -468,13 +494,51 @@ async fn run(
     result
 }
 
+struct PollerGuard {
+    inner: Arc<Inner>,
+    key: Key,
+    generation: u64,
+    active: bool,
+}
+
+impl Drop for PollerGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let mut groups = self
+            .inner
+            .groups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let matches = groups
+            .get(&self.key)
+            .is_some_and(|g| g.generation == self.generation);
+        if matches && let Some(group) = groups.remove(&self.key) {
+            let error = Arc::new(Error::Statement(
+                "the subscription poller stopped unexpectedly".into(),
+            ));
+            for member in group.members.into_values() {
+                member.sender.send_replace(Some(Err(error.clone())));
+            }
+        }
+    }
+}
+
 async fn poll(inner: Arc<Inner>, key: Key, generation: u64, wake: Arc<Notify>) {
+    let mut guard = PollerGuard {
+        inner: inner.clone(),
+        key: key.clone(),
+        generation,
+        active: true,
+    };
     loop {
         tokio::select! {
             _ = tokio::time::sleep(inner.options.interval) => {}
             _ = wake.notified() => {}
         }
         let Some((multiplexed, batches)) = snapshot(&inner, &key, generation) else {
+            guard.active = false;
             return;
         };
         let mut outcomes = Vec::new();
@@ -483,13 +547,19 @@ async fn poll(inner: Arc<Inner>, key: Key, generation: u64, wake: Arc<Notify>) {
             match run(&inner, &multiplexed, &arguments).await {
                 Ok(values) => outcomes.extend(ids.into_iter().zip(values.into_iter().map(Ok))),
                 Err(error) if ids.len() == 1 => outcomes.push((ids[0], Err(Arc::new(error)))),
-                Err(_) => {
+                Err(error) if matches!(error, Error::Database(sqlx::Error::Database(_))) => {
                     for (id, arguments) in ids.into_iter().zip(arguments) {
                         let outcome = run(&inner, &multiplexed, std::slice::from_ref(&arguments))
                             .await
                             .map(|mut values| values.remove(0))
                             .map_err(Arc::new);
                         outcomes.push((id, outcome));
+                    }
+                }
+                Err(error) => {
+                    let error = Arc::new(error);
+                    for id in ids {
+                        outcomes.push((id, Err(error.clone())));
                     }
                 }
             }
@@ -502,7 +572,7 @@ async fn poll(inner: Arc<Inner>, key: Key, generation: u64, wake: Arc<Notify>) {
 type Batches = Vec<Vec<(u64, Json)>>;
 
 fn snapshot(inner: &Inner, key: &Key, generation: u64) -> Option<(Arc<Multiplexed>, Batches)> {
-    let groups = inner.groups.lock().unwrap();
+    let groups = inner.groups.lock().unwrap_or_else(PoisonError::into_inner);
     let group = groups.get(key).filter(|g| g.generation == generation)?;
     let members: Vec<(u64, Json)> = group
         .members
@@ -519,7 +589,7 @@ fn snapshot(inner: &Inner, key: &Key, generation: u64) -> Option<(Arc<Multiplexe
 }
 
 fn deliver(inner: &Inner, key: &Key, generation: u64, outcomes: Vec<(u64, Outcome)>) {
-    let mut groups = inner.groups.lock().unwrap();
+    let mut groups = inner.groups.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(group) = groups.get_mut(key).filter(|g| g.generation == generation) else {
         return;
     };
@@ -528,7 +598,7 @@ fn deliver(inner: &Inner, key: &Key, generation: u64, outcomes: Vec<(u64, Outcom
             continue;
         };
         let comparable = match &outcome {
-            Ok(value) => Ok(value.clone()),
+            Ok(value) => Ok(Digest::of_json(value)),
             Err(error) => Err(error.to_string()),
         };
         if member.last.as_ref() != Some(&comparable) {
