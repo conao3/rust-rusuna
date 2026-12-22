@@ -703,7 +703,7 @@ async fn an_aborted_delivery_is_claimed_again_after_its_lease() {
     let (started, mut starts) = mpsc::unbounded_channel();
     let trigger = EventTrigger::new("ev_crash", "ev_article").operations([Operation::Insert]);
     let retry = Retry {
-        max_retries: 0,
+        max_retries: 1,
         interval: Duration::from_secs(10),
         timeout: Duration::from_secs(60),
     };
@@ -1278,7 +1278,8 @@ async fn redeliver_keeps_monotonic_claim_token_and_rejects_stale_records() {
 async fn poll_interval_zero_is_rejected_and_max_interval_delivers_on_notify() {
     let pool_lazy = PgPoolOptions::new().connect_lazy_with(options("postgres"));
     let (events, _) = channel_handler(
-        Events::new().trigger(EventTrigger::new("ev_dur", "ev_article").operations([Operation::Insert])),
+        Events::new()
+            .trigger(EventTrigger::new("ev_dur", "ev_article").operations([Operation::Insert])),
         "ev_dur",
         Retry::default(),
     );
@@ -1295,7 +1296,8 @@ async fn poll_interval_zero_is_rejected_and_max_interval_delivers_on_notify() {
     );
 
     let (events, mut received) = channel_handler(
-        Events::new().trigger(EventTrigger::new("ev_dur", "ev_article").operations([Operation::Insert])),
+        Events::new()
+            .trigger(EventTrigger::new("ev_dur", "ev_article").operations([Operation::Insert])),
         "ev_dur",
         Retry::default(),
     );
@@ -1345,7 +1347,11 @@ async fn before_update_trigger_changes_and_table_moves_are_handled() {
     plain(&pool, "INSERT INTO ev_article VALUES (1, 'a', 'x')").await;
     plain(&pool, "UPDATE ev_article SET body = 'force' WHERE id = 1").await;
     assert_eq!(
-        scalar(&pool, "SELECT count(*) FROM rusuna.event_log WHERE trigger_name = 'ev_move'").await,
+        scalar(
+            &pool,
+            "SELECT count(*) FROM rusuna.event_log WHERE trigger_name = 'ev_move'"
+        )
+        .await,
         1
     );
 
@@ -1363,11 +1369,23 @@ async fn before_update_trigger_changes_and_table_moves_are_handled() {
         .await,
         1
     );
-    plain(&pool, "UPDATE ev_article SET title = 'ignored' WHERE id = 1").await;
+    plain(
+        &pool,
+        "UPDATE ev_article SET title = 'ignored' WHERE id = 1",
+    )
+    .await;
     plain(&pool, "INSERT INTO ev_article_v2 VALUES (1, 'a', 'x')").await;
-    plain(&pool, "UPDATE ev_article_v2 SET title = 'moved' WHERE id = 1").await;
+    plain(
+        &pool,
+        "UPDATE ev_article_v2 SET title = 'moved' WHERE id = 1",
+    )
+    .await;
     assert_eq!(
-        scalar(&pool, "SELECT count(*) FROM rusuna.event_log WHERE trigger_name = 'ev_move'").await,
+        scalar(
+            &pool,
+            "SELECT count(*) FROM rusuna.event_log WHERE trigger_name = 'ev_move'"
+        )
+        .await,
         2
     );
 }
@@ -1381,4 +1399,69 @@ async fn worker_shuts_down_promptly_when_pool_is_closed() {
     let started = Instant::now();
     worker.stop().await;
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn pending_events_at_the_retry_limit_transition_to_failed_without_redelivery() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let calls_zero = calls.clone();
+    let calls_two = calls.clone();
+    let events = Events::new()
+        .trigger(EventTrigger::new("ev_zero", "ev_article").operations([Operation::Insert]))
+        .trigger(EventTrigger::new("ev_two", "ev_article").operations([Operation::Update]))
+        .handler(
+            "ev_zero",
+            Retry {
+                max_retries: 0,
+                interval: Duration::from_millis(10),
+                timeout: Duration::from_secs(5),
+            },
+            move |_| {
+                let calls_zero = calls_zero.clone();
+                async move {
+                    calls_zero.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+        )
+        .handler(
+            "ev_two",
+            Retry {
+                max_retries: 2,
+                interval: Duration::from_millis(10),
+                timeout: Duration::from_secs(5),
+            },
+            move |_| {
+                let calls_two = calls_two.clone();
+                async move {
+                    calls_two.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+        );
+    let pool = database("rusuna_events_over_limit", &events, ARTICLE).await;
+    sqlx::query(
+        "INSERT INTO rusuna.event_log (kind, trigger_name, schema_name, table_name, operation, new, status, tries, claim_token)
+         VALUES
+           ('row', 'ev_zero', 'public', 'ev_article', 'INSERT', '{}'::jsonb, 'pending', 1, 1),
+           ('row', 'ev_two', 'public', 'ev_article', 'UPDATE', '{}'::jsonb, 'pending', 3, 3)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let worker = start(&events, &pool, fast(), None);
+    until("both over-limit rows failed", || async {
+        scalar(
+            &pool,
+            "SELECT count(*) FROM rusuna.event_log WHERE status = 'failed' AND completed_at IS NOT NULL AND locked_until IS NULL",
+        )
+        .await
+            == 2
+    })
+    .await;
+    polls(&worker.monitor, 3).await;
+    let stats = worker.monitor.stats();
+    worker.stop().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(stats.claimed, 0);
 }

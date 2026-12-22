@@ -58,7 +58,7 @@ impl Webhook {
     pub fn header_value(mut self, name: HeaderName, mut value: HeaderValue) -> Self {
         value.set_sensitive(true);
         if crate::http_client::is_single_value_header(&name) {
-            self.headers.retain(|(existing, _)| existing != &name);
+            self.headers.retain(|(existing, _)| existing != name);
         }
         self.headers.push((name, value));
         self

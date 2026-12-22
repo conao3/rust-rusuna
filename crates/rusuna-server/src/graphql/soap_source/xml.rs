@@ -1104,7 +1104,10 @@ mod tests {
         let ok_xml = format!("<root xmlns=\"{ns}\"><a/><a/><a/></root>");
         let parsed = parse(&ok_xml).unwrap();
         assert_eq!(parsed.children.len(), 3);
-        assert!(Arc::ptr_eq(&parsed.namespace, &parsed.children[0].namespace));
+        assert!(Arc::ptr_eq(
+            &parsed.namespace,
+            &parsed.children[0].namespace
+        ));
 
         let mut too_many = format!("<root xmlns=\"{ns}\">");
         for _ in 0..=MAX_NODES {

@@ -380,7 +380,11 @@ impl Subscriptions {
     }
 
     pub fn stats(&self) -> SubscriptionStats {
-        let groups = self.inner.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        let groups = self
+            .inner
+            .groups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         SubscriptionStats {
             groups: groups.len(),
             subscriptions: groups.values().map(|g| g.members.len()).sum(),
@@ -423,7 +427,11 @@ impl Subscriptions {
             last: Some(Ok(Digest::of_json(&first))),
             sender,
         };
-        let mut groups = self.inner.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut groups = self
+            .inner
+            .groups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let group = groups.entry(key.clone()).or_insert_with(|| {
             let group = Group {
                 generation: id,
@@ -471,7 +479,11 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        let mut groups = self.inner.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut groups = self
+            .inner
+            .groups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(group) = groups.get_mut(&self.key) {
             group.members.remove(&self.id);
             if group.members.is_empty() {
@@ -547,7 +559,7 @@ async fn poll(inner: Arc<Inner>, key: Key, generation: u64, wake: Arc<Notify>) {
             match run(&inner, &multiplexed, &arguments).await {
                 Ok(values) => outcomes.extend(ids.into_iter().zip(values.into_iter().map(Ok))),
                 Err(error) if ids.len() == 1 => outcomes.push((ids[0], Err(Arc::new(error)))),
-                Err(error) if matches!(error, Error::Database(sqlx::Error::Database(_))) => {
+                Err(Error::Database(sqlx::Error::Database(_))) => {
                     for (id, arguments) in ids.into_iter().zip(arguments) {
                         let outcome = run(&inner, &multiplexed, std::slice::from_ref(&arguments))
                             .await

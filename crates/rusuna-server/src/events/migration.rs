@@ -183,7 +183,9 @@ mod tests {
             .operations([Operation::Update, Operation::Insert])
             .columns(["it's"])])
         .unwrap();
-        assert!(sql.contains("t.tgname = 'rusuna_event_a' AND (n.nspname <> 'app' OR c.relname <> 'we\"ird')"));
+        assert!(sql.contains(
+            "t.tgname = 'rusuna_event_a' AND (n.nspname <> 'app' OR c.relname <> 'we\"ird')"
+        ));
         assert!(sql.ends_with(
             "\nCREATE OR REPLACE TRIGGER \"rusuna_event_a\" AFTER INSERT OR UPDATE ON \"app\".\"we\"\"ird\" FOR EACH ROW EXECUTE FUNCTION rusuna.capture_event('a', 'it''s');\n"
         ));

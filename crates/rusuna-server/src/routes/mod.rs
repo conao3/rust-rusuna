@@ -132,7 +132,9 @@ async fn serve<F, Fut>(
     let first = match tokio::time::timeout(INIT_TIMEOUT, async {
         loop {
             match socket.recv().await {
-                Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => return Some(message),
+                Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
+                    return Some(message);
+                }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
                 Some(Ok(_)) => {}
             }
