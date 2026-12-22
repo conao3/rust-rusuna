@@ -245,7 +245,7 @@ impl Event {
                 "event": {"op": op.as_str(), "data": {"old": old, "new": new}},
                 "delivery_info": {
                     "max_retries": self.max_retries,
-                    "current_retry": self.attempt - 1,
+                    "current_retry": self.attempt.saturating_sub(1),
                 },
             }),
             Cause::Cron { scheduled_at } | Cause::Scheduled { scheduled_at } => json!({

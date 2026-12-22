@@ -1168,3 +1168,217 @@ async fn webhooks_bound_response_bodies_and_deduplicate_content_type() {
     );
     assert_eq!(invocations[1], (Some(200), true, None));
 }
+
+#[tokio::test]
+async fn nul_bytes_in_error_responses_are_sanitized_and_do_not_loop() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let app = {
+        let calls = calls.clone();
+        axum::Router::new().route(
+            "/hook",
+            axum::routing::post(move || {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        b"boom\0tail".to_vec(),
+                    )
+                }
+            }),
+        )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let events = Events::new()
+        .trigger(EventTrigger::new("ev_nul", "ev_article").operations([Operation::Insert]))
+        .webhook(
+            "ev_nul",
+            Retry {
+                max_retries: 0,
+                interval: Duration::from_millis(50),
+                timeout: Duration::from_secs(10),
+            },
+            Webhook::new(&format!("http://{address}/hook")).unwrap(),
+        );
+    let pool = database("rusuna_events_nul", &events, ARTICLE).await;
+    let worker = start(&events, &pool, fast(), None);
+    sqlx::query("INSERT INTO ev_article VALUES (1, 'nul', 'x')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    until("failed status", || async {
+        scalar(
+            &pool,
+            "SELECT count(*) FROM rusuna.event_log WHERE status = 'failed'",
+        )
+        .await
+            == 1
+    })
+    .await;
+    polls(&worker.monitor, 5).await;
+    worker.stop().await;
+    server.abort();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let error: Option<String> =
+        sqlx::query_scalar("SELECT error FROM rusuna.event_invocation LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let error = error.unwrap();
+    assert!(!error.contains('\0'));
+    assert!(error.contains('\u{FFFD}'));
+}
+
+#[tokio::test]
+async fn redeliver_keeps_monotonic_claim_token_and_rejects_stale_records() {
+    let events = Events::new()
+        .trigger(EventTrigger::new("ev_fence", "ev_article").operations([Operation::Insert]));
+    let pool = database("rusuna_events_fence", &events, ARTICLE).await;
+    sqlx::query(
+        "INSERT INTO rusuna.event_log (kind, trigger_name, schema_name, table_name, operation, new, status, tries, claim_token)
+         VALUES ('row', 'ev_fence', 'public', 'ev_article', 'INSERT', '{}'::jsonb, 'failed', 1, 5)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let id: String = sqlx::query_scalar("SELECT id::text FROM rusuna.event_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(rusuna_server::events::redeliver(&pool, &id).await.unwrap());
+    let (tries, claim_token): (i32, i64) =
+        sqlx::query_as("SELECT tries, claim_token FROM rusuna.event_log WHERE id = $1::uuid")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(tries, 0);
+    assert_eq!(claim_token, 5);
+    let stale = sqlx::query(
+        "UPDATE rusuna.event_log SET status = 'delivered' WHERE id = $1::uuid AND claim_token = 4 AND status = 'pending'",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stale.rows_affected(), 0);
+    let fresh = sqlx::query(
+        "UPDATE rusuna.event_log SET status = 'delivered' WHERE id = $1::uuid AND claim_token = 5 AND status = 'pending'",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(fresh.rows_affected(), 1);
+}
+
+#[tokio::test]
+async fn poll_interval_zero_is_rejected_and_max_interval_delivers_on_notify() {
+    let pool_lazy = PgPoolOptions::new().connect_lazy_with(options("postgres"));
+    let (events, _) = channel_handler(
+        Events::new().trigger(EventTrigger::new("ev_dur", "ev_article").operations([Operation::Insert])),
+        "ev_dur",
+        Retry::default(),
+    );
+    assert!(
+        events
+            .worker(
+                pool_lazy,
+                WorkerOptions {
+                    poll_interval: Duration::ZERO,
+                    ..WorkerOptions::default()
+                },
+            )
+            .is_err()
+    );
+
+    let (events, mut received) = channel_handler(
+        Events::new().trigger(EventTrigger::new("ev_dur", "ev_article").operations([Operation::Insert])),
+        "ev_dur",
+        Retry::default(),
+    );
+    let pool = database("rusuna_events_duration_max", &events, ARTICLE).await;
+    let worker = start(
+        &events,
+        &pool,
+        WorkerOptions {
+            poll_interval: Duration::MAX,
+            lease_margin: Duration::MAX,
+            listen: true,
+            ..WorkerOptions::default()
+        },
+        None,
+    );
+    polls(&worker.monitor, 1).await;
+    sqlx::query("INSERT INTO ev_article VALUES (1, 'max', 'x')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let event = receive(&mut received).await;
+    assert_eq!(row(&event).0, Operation::Insert);
+    worker.stop().await;
+}
+
+#[tokio::test]
+async fn before_update_trigger_changes_and_table_moves_are_handled() {
+    let events = Events::new().trigger(
+        EventTrigger::new("ev_move", "ev_article")
+            .operations([Operation::Update])
+            .columns(["title"]),
+    );
+    let setup = format!(
+        "{ARTICLE}
+         CREATE TABLE ev_article_v2 (id int PRIMARY KEY, title text NOT NULL, body text NOT NULL);
+         CREATE FUNCTION bump_title() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.body = 'force' THEN
+             NEW.title := NEW.title || '!';
+           END IF;
+           RETURN NEW;
+         END $$;
+         CREATE TRIGGER trg_bump_title BEFORE UPDATE ON ev_article
+         FOR EACH ROW EXECUTE FUNCTION bump_title();"
+    );
+    let pool = database("rusuna_events_move", &events, &setup).await;
+    plain(&pool, "INSERT INTO ev_article VALUES (1, 'a', 'x')").await;
+    plain(&pool, "UPDATE ev_article SET body = 'force' WHERE id = 1").await;
+    assert_eq!(
+        scalar(&pool, "SELECT count(*) FROM rusuna.event_log WHERE trigger_name = 'ev_move'").await,
+        1
+    );
+
+    let moved = Events::new().trigger(
+        EventTrigger::new("ev_move", "ev_article_v2")
+            .operations([Operation::Update])
+            .columns(["title"]),
+    );
+    moved.migrate(&pool).await.unwrap();
+    assert_eq!(
+        scalar(
+            &pool,
+            "SELECT count(*) FROM pg_trigger WHERE tgname = 'rusuna_event_ev_move'"
+        )
+        .await,
+        1
+    );
+    plain(&pool, "UPDATE ev_article SET title = 'ignored' WHERE id = 1").await;
+    plain(&pool, "INSERT INTO ev_article_v2 VALUES (1, 'a', 'x')").await;
+    plain(&pool, "UPDATE ev_article_v2 SET title = 'moved' WHERE id = 1").await;
+    assert_eq!(
+        scalar(&pool, "SELECT count(*) FROM rusuna.event_log WHERE trigger_name = 'ev_move'").await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn worker_shuts_down_promptly_when_pool_is_closed() {
+    let (events, _) = channel_handler(Events::new(), "ev_closed", Retry::default());
+    let pool = PgPoolOptions::new().connect_lazy_with(options("postgres"));
+    pool.close().await;
+    let worker = start(&events, &pool, fast(), None);
+    let started = Instant::now();
+    worker.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

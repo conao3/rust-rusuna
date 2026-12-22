@@ -14,10 +14,13 @@ CREATE TABLE IF NOT EXISTS rusuna.event_log (
     created_at timestamptz NOT NULL DEFAULT now(),
     status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'failed')),
     tries integer NOT NULL DEFAULT 0,
+    claim_token bigint NOT NULL DEFAULT 0,
     next_attempt_at timestamptz,
     locked_until timestamptz,
     completed_at timestamptz
 );
+
+ALTER TABLE rusuna.event_log ADD COLUMN IF NOT EXISTS claim_token bigint NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS event_log_pending ON rusuna.event_log (created_at) WHERE status = 'pending';
 
@@ -63,8 +66,14 @@ BEGIN
 END
 $function$;
 
+DO $$ DECLARE r record; BEGIN FOR r IN SELECT n.nspname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT t.tgisinternal AND t.tgname = 'rusuna_event_article_created' AND (n.nspname <> 'public' OR c.relname <> 'article') LOOP EXECUTE format('DROP TRIGGER %I ON %I.%I', 'rusuna_event_article_created', r.nspname, r.relname); END LOOP; END $$;
+
 CREATE OR REPLACE TRIGGER "rusuna_event_article_created" AFTER INSERT ON "public"."article" FOR EACH ROW EXECUTE FUNCTION rusuna.capture_event('article_created');
 
-CREATE OR REPLACE TRIGGER "rusuna_event_article_renamed" AFTER UPDATE OF "title", "published" ON "public"."article" FOR EACH ROW EXECUTE FUNCTION rusuna.capture_event('article_renamed', 'title', 'published');
+DO $$ DECLARE r record; BEGIN FOR r IN SELECT n.nspname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT t.tgisinternal AND t.tgname = 'rusuna_event_article_renamed' AND (n.nspname <> 'public' OR c.relname <> 'article') LOOP EXECUTE format('DROP TRIGGER %I ON %I.%I', 'rusuna_event_article_renamed', r.nspname, r.relname); END LOOP; END $$;
+
+CREATE OR REPLACE TRIGGER "rusuna_event_article_renamed" AFTER UPDATE ON "public"."article" FOR EACH ROW EXECUTE FUNCTION rusuna.capture_event('article_renamed', 'title', 'published');
+
+DO $$ DECLARE r record; BEGIN FOR r IN SELECT n.nspname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT t.tgisinternal AND t.tgname = 'rusuna_event_audit_removed' AND (n.nspname <> 'audit' OR c.relname <> 'entry') LOOP EXECUTE format('DROP TRIGGER %I ON %I.%I', 'rusuna_event_audit_removed', r.nspname, r.relname); END LOOP; END $$;
 
 CREATE OR REPLACE TRIGGER "rusuna_event_audit_removed" AFTER UPDATE OR DELETE ON "audit"."entry" FOR EACH ROW EXECUTE FUNCTION rusuna.capture_event('audit_removed');

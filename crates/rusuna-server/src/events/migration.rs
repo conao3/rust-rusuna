@@ -18,10 +18,13 @@ CREATE TABLE IF NOT EXISTS rusuna.event_log (
     created_at timestamptz NOT NULL DEFAULT now(),
     status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'failed')),
     tries integer NOT NULL DEFAULT 0,
+    claim_token bigint NOT NULL DEFAULT 0,
     next_attempt_at timestamptz,
     locked_until timestamptz,
     completed_at timestamptz
 );
+
+ALTER TABLE rusuna.event_log ADD COLUMN IF NOT EXISTS claim_token bigint NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS event_log_pending ON rusuna.event_log (created_at) WHERE status = 'pending';
 
@@ -124,14 +127,7 @@ pub fn migration(triggers: &[EventTrigger]) -> Result<String, Error> {
         let events = [Operation::Insert, Operation::Update, Operation::Delete]
             .into_iter()
             .filter(|op| trigger.operations.contains(op))
-            .map(|op| {
-                if op == Operation::Update && !trigger.columns.is_empty() {
-                    let columns: Vec<_> = trigger.columns.iter().map(|c| identifier(c)).collect();
-                    format!("UPDATE OF {}", columns.join(", "))
-                } else {
-                    op.as_str().into()
-                }
-            })
+            .map(Operation::as_str)
             .collect::<Vec<_>>()
             .join(" OR ");
         let arguments = std::iter::once(&trigger.name)
@@ -139,10 +135,20 @@ pub fn migration(triggers: &[EventTrigger]) -> Result<String, Error> {
             .map(|a| literal(a))
             .collect::<Vec<_>>()
             .join(", ");
+        let trigger_name = format!("rusuna_event_{}", trigger.name);
+        write!(
+            sql,
+            "\nDO $$ DECLARE r record; BEGIN FOR r IN SELECT n.nspname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT t.tgisinternal AND t.tgname = {} AND (n.nspname <> {} OR c.relname <> {}) LOOP EXECUTE format('DROP TRIGGER %I ON %I.%I', {}, r.nspname, r.relname); END LOOP; END $$;\n",
+            literal(&trigger_name),
+            literal(&trigger.schema),
+            literal(&trigger.table),
+            literal(&trigger_name),
+        )
+        .unwrap();
         write!(
             sql,
             "\nCREATE OR REPLACE TRIGGER {} AFTER {events} ON {}.{} FOR EACH ROW EXECUTE FUNCTION rusuna.capture_event({arguments});\n",
-            identifier(&format!("rusuna_event_{}", trigger.name)),
+            identifier(&trigger_name),
             identifier(&trigger.schema),
             identifier(&trigger.table),
         )
@@ -177,8 +183,9 @@ mod tests {
             .operations([Operation::Update, Operation::Insert])
             .columns(["it's"])])
         .unwrap();
+        assert!(sql.contains("t.tgname = 'rusuna_event_a' AND (n.nspname <> 'app' OR c.relname <> 'we\"ird')"));
         assert!(sql.ends_with(
-            "\nCREATE OR REPLACE TRIGGER \"rusuna_event_a\" AFTER INSERT OR UPDATE OF \"it's\" ON \"app\".\"we\"\"ird\" FOR EACH ROW EXECUTE FUNCTION rusuna.capture_event('a', 'it''s');\n"
+            "\nCREATE OR REPLACE TRIGGER \"rusuna_event_a\" AFTER INSERT OR UPDATE ON \"app\".\"we\"\"ird\" FOR EACH ROW EXECUTE FUNCTION rusuna.capture_event('a', 'it''s');\n"
         ));
     }
 

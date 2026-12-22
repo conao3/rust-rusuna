@@ -141,6 +141,9 @@ impl Events {
         if options.concurrency == 0 {
             return Err(Error::Definition("the concurrency must be positive".into()));
         }
+        if options.poll_interval.is_zero() {
+            return Err(Error::Definition("the poll interval must be positive".into()));
+        }
         Ok(Worker(Shared {
             pool,
             deliveries: self.deliveries.clone(),
@@ -259,6 +262,7 @@ struct Claimed {
     scheduled_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     tries: i32,
+    claim_token: i64,
 }
 
 impl Claimed {
@@ -276,13 +280,21 @@ impl Claimed {
             scheduled_at: row.try_get("scheduled_at")?,
             created_at: row.try_get("created_at")?,
             tries: row.try_get("tries")?,
+            claim_token: row.try_get("claim_token")?,
         })
     }
 }
 
-const CLAIM: &str = "WITH config AS (SELECT * FROM unnest($2::text[], $3::float8[]) AS c(name, lease)), picked AS (SELECT e.id, c.lease FROM rusuna.event_log AS e JOIN config AS c ON c.name = e.trigger_name WHERE e.status = 'pending' AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= $1) AND (e.locked_until IS NULL OR e.locked_until <= $1) ORDER BY e.created_at, e.id LIMIT $4 FOR UPDATE OF e SKIP LOCKED) UPDATE rusuna.event_log AS e SET tries = e.tries + 1, locked_until = $1 + make_interval(secs => picked.lease) FROM picked WHERE e.id = picked.id RETURNING e.id::text AS id, e.kind, e.trigger_name, e.schema_name, e.table_name, e.operation, e.old, e.new, e.payload, e.scheduled_at, e.created_at, e.tries";
+const FAIL_OVER_LIMIT: &str = "WITH config AS (SELECT * FROM unnest($2::text[], $3::int4[]) AS c(name, max_retries)) UPDATE rusuna.event_log AS e SET status = 'failed', locked_until = NULL, completed_at = $1 FROM config AS c WHERE e.trigger_name = c.name AND e.status = 'pending' AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= $1) AND (e.locked_until IS NULL OR e.locked_until <= $1) AND e.tries::bigint > c.max_retries::bigint + 1";
 
-const RECORD: &str = "WITH done AS (UPDATE rusuna.event_log SET status = CASE WHEN $4 THEN 'delivered' WHEN tries > $5 THEN 'failed' ELSE 'pending' END, next_attempt_at = CASE WHEN $4 THEN next_attempt_at ELSE $6 END, locked_until = NULL, completed_at = CASE WHEN $4 OR tries > $5 THEN $3 END WHERE id = $1::uuid AND tries = $2 AND status = 'pending' RETURNING id) INSERT INTO rusuna.event_invocation (event_id, attempt, succeeded, status, error, started_at, finished_at) SELECT id, $2, $4, $7, $8, $9, $3 FROM done";
+const CLAIM: &str = "WITH config AS (SELECT * FROM unnest($2::text[], $3::float8[], $5::int4[]) AS c(name, lease, max_retries)), picked AS (SELECT e.id, c.lease FROM rusuna.event_log AS e JOIN config AS c ON c.name = e.trigger_name WHERE e.status = 'pending' AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= $1) AND (e.locked_until IS NULL OR e.locked_until <= $1) AND e.tries::bigint <= c.max_retries::bigint + 1 ORDER BY e.created_at, e.id LIMIT $4 FOR UPDATE OF e SKIP LOCKED) UPDATE rusuna.event_log AS e SET tries = e.tries + 1, claim_token = e.claim_token + 1, locked_until = $1 + make_interval(secs => picked.lease) FROM picked WHERE e.id = picked.id RETURNING e.id::text AS id, e.kind, e.trigger_name, e.schema_name, e.table_name, e.operation, e.old, e.new, e.payload, e.scheduled_at, e.created_at, e.tries, e.claim_token";
+
+const RECORD: &str = "WITH done AS (UPDATE rusuna.event_log SET status = CASE WHEN $4 THEN 'delivered' WHEN tries > $5 THEN 'failed' ELSE 'pending' END, next_attempt_at = CASE WHEN $4 THEN next_attempt_at ELSE $6 END, locked_until = NULL, completed_at = CASE WHEN $4 OR tries > $5 THEN $3 END WHERE id = $1::uuid AND claim_token = $2 AND status = 'pending' RETURNING id) INSERT INTO rusuna.event_invocation (event_id, attempt, succeeded, status, error, started_at, finished_at) SELECT id, $10, $4, $7, $8, $9, $3 FROM done";
+
+const RELEASE_CLAIM: &str = "UPDATE rusuna.event_log SET locked_until = NULL WHERE id = $1::uuid AND claim_token = $2 AND status = 'pending'";
+
+const MAX_LEASE: Duration = Duration::from_secs(365 * 86_400);
+const RECORD_RETRIES: usize = 3;
 
 const LAST_CRON: &str =
     "SELECT max(scheduled_at) FROM rusuna.event_log WHERE kind = 'cron' AND trigger_name = $1";
@@ -324,13 +336,23 @@ impl Worker {
         let mut deliveries = JoinSet::new();
         'polls: loop {
             if shared.options.listen && listener.is_none() {
-                listener = Self::listen(&shared).await;
+                tokio::select! {
+                    () = &mut shutdown => break 'polls,
+                    next = Self::listen(&shared) => listener = next,
+                }
             }
-            Self::record_crons(&shared, &mut cron_state).await;
+            tokio::select! {
+                () = &mut shutdown => break 'polls,
+                () = Self::record_crons(&shared, &mut cron_state) => {}
+            }
             let capacity = shared.options.concurrency - deliveries.len();
             let mut more = capacity == 0;
             if capacity > 0 {
-                match Self::claim(&shared, capacity).await {
+                let claimed = tokio::select! {
+                    () = &mut shutdown => break 'polls,
+                    result = Self::claim(&shared, capacity) => result,
+                };
+                match claimed {
                     Ok(events) => {
                         more = events.len() == capacity;
                         Counters::add(&shared.stats.claimed, events.len() as u64);
@@ -342,11 +364,17 @@ impl Worker {
                 }
             }
             Counters::add(&shared.stats.polls, 1);
-            let deadline = Instant::now() + shared.options.poll_interval;
+            let deadline = Instant::now().checked_add(shared.options.poll_interval);
             loop {
                 let notification = async {
                     match listener.as_mut() {
                         Some(listener) => listener.recv().await.map(|_| ()),
+                        None => std::future::pending().await,
+                    }
+                };
+                let timer = async {
+                    match deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
                         None => std::future::pending().await,
                     }
                 };
@@ -364,7 +392,7 @@ impl Worker {
                         }
                         continue 'polls;
                     }
-                    () = tokio::time::sleep_until(deadline) => continue 'polls,
+                    () = timer => continue 'polls,
                 }
             }
         }
@@ -435,26 +463,57 @@ impl Worker {
     }
 
     async fn claim(shared: &Shared, limit: usize) -> Result<Vec<Claimed>, sqlx::Error> {
-        let (names, leases): (Vec<_>, Vec<_>) = shared
-            .deliveries
-            .iter()
-            .map(|(name, d)| {
-                (
-                    name.clone(),
-                    seconds(d.retry.timeout + shared.options.lease_margin),
-                )
-            })
-            .unzip();
-        sqlx::query(CLAIM)
-            .bind(shared.clock.now())
-            .bind(names)
-            .bind(leases)
+        let now = shared.clock.now();
+        let mut names = Vec::with_capacity(shared.deliveries.len());
+        let mut leases = Vec::with_capacity(shared.deliveries.len());
+        let mut max_retries = Vec::with_capacity(shared.deliveries.len());
+        for (name, d) in &shared.deliveries {
+            names.push(name.clone());
+            let lease = d
+                .retry
+                .timeout
+                .saturating_add(shared.options.lease_margin)
+                .min(MAX_LEASE);
+            leases.push(seconds(lease));
+            max_retries.push(i32::try_from(d.retry.max_retries).unwrap_or(i32::MAX));
+        }
+        if let Err(_) = sqlx::query(FAIL_OVER_LIMIT)
+            .bind(now)
+            .bind(&names)
+            .bind(&max_retries)
+            .execute(&shared.pool)
+            .await
+        {
+            Counters::add(&shared.stats.errors, 1);
+        }
+        let rows = sqlx::query(CLAIM)
+            .bind(now)
+            .bind(&names)
+            .bind(&leases)
             .bind(limit as i64)
+            .bind(&max_retries)
             .fetch_all(&shared.pool)
-            .await?
-            .iter()
-            .map(Claimed::read)
-            .collect()
+            .await?;
+        let mut claimed = Vec::with_capacity(rows.len());
+        for row in &rows {
+            match Claimed::read(row) {
+                Ok(event) => claimed.push(event),
+                Err(_) => {
+                    Counters::add(&shared.stats.errors, 1);
+                    if let (Ok(id), Ok(claim_token)) = (
+                        row.try_get::<String, _>("id"),
+                        row.try_get::<i64, _>("claim_token"),
+                    ) {
+                        let _ = sqlx::query(RELEASE_CLAIM)
+                            .bind(id)
+                            .bind(claim_token)
+                            .execute(&shared.pool)
+                            .await;
+                    }
+                }
+            }
+        }
+        Ok(claimed)
     }
 
     fn event(claimed: Claimed, retry: &Retry) -> Result<Event, String> {
@@ -542,6 +601,7 @@ impl Worker {
             return;
         };
         let tries = claimed.tries;
+        let claim_token = claimed.claim_token;
         let id = claimed.id.clone();
         let started = shared.clock.now();
         let response = match Self::event(claimed, &delivery.retry) {
@@ -553,18 +613,30 @@ impl Worker {
         };
         let finished = shared.clock.now();
         let succeeded = response.error.is_none();
-        let recorded = sqlx::query(RECORD)
-            .bind(&id)
-            .bind(tries)
-            .bind(finished)
-            .bind(succeeded)
-            .bind(i32::try_from(delivery.retry.max_retries).unwrap_or(i32::MAX))
-            .bind(later(finished, delivery.retry.interval))
-            .bind(response.status.map(i32::from))
-            .bind(response.error)
-            .bind(started)
-            .execute(&shared.pool)
-            .await;
+        let sanitized_error = response.error.map(|e| e.replace('\0', "\u{FFFD}"));
+        let max_retries = i32::try_from(delivery.retry.max_retries).unwrap_or(i32::MAX);
+        let next_attempt_at = later(finished, delivery.retry.interval);
+        let status = response.status.map(i32::from);
+        let mut recorded = Err(sqlx::Error::PoolClosed);
+        for attempt in 0..=RECORD_RETRIES {
+            recorded = sqlx::query(RECORD)
+                .bind(&id)
+                .bind(claim_token)
+                .bind(finished)
+                .bind(succeeded)
+                .bind(max_retries)
+                .bind(next_attempt_at)
+                .bind(status)
+                .bind(&sanitized_error)
+                .bind(started)
+                .bind(tries)
+                .execute(&shared.pool)
+                .await;
+            if recorded.is_ok() || attempt == RECORD_RETRIES {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50 << attempt)).await;
+        }
         match recorded {
             Ok(result) if result.rows_affected() == 1 => Counters::add(
                 if succeeded {
