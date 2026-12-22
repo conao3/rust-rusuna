@@ -11,8 +11,10 @@ requests, in parallel jobs. Keep action version tags in `.github/workflows/ci.ym
 with `gh actions-lock --no-interactive`, verify with `gh actions-lock --verify`, and
 commit the workflow and `actions.lock` together.
 
-`make check` builds the extracted Lean with `--wfail` and runs leankeel on the
-embedded modules using the proof-hygiene rules in `leankeel.toml`.
+`make check` builds the extracted Lean with `--wfail`, runs leankeel on the
+embedded modules using the proof-hygiene rules in `leankeel.toml`, rejects `partial def`
+in the embedded modules, and builds workspace rustdoc with `-D warnings`. `make format`
+formats Nix, Rust and shell files with treefmt.
 
 Release with `gh workflow run release.yml --ref master -f version_bump=patch` (`minor` when
 the public types gain fields or variants). The workflow bumps the version, verifies the crates, pushes the
@@ -23,6 +25,9 @@ Release; don't push release tags by hand.
 
 - `src/compiler.rs`: the `lean!` block `model`, the whole compiler core.
 - `src/lib.rs`: the public Rust types and their conversion to and from `model`.
+- `src/mutation.rs`: public mutation and write-permission types, write catalog
+  construction, permission-check SQLSTATE recognition and entry points to `runWrite` and
+  `runPrimaryKey`.
 - `src/statement.rs`: the reader of native query statements: `{{name}}` markers become
   `SqlPart::Argument`, and text the subscription multiplexer cannot read is rejected.
 - `src/graphql.rs` and `src/graphql/`: SDL loading, deterministic expansion, typed GraphQL
@@ -57,7 +62,7 @@ Release; don't push release tags by hand.
   migration (tables `rusuna.event_log` and `rusuna.event_invocation`, the function
   `rusuna.capture_event()` and one `rusuna_event_<name>` trigger per declaration),
   `events/worker.rs` holds `Events` and `Worker` (claims with `FOR UPDATE SKIP LOCKED`, a
-  lease, results fenced by `tries`, `LISTEN rusuna_events` beside polling),
+  lease, results fenced by `claim_token`, `LISTEN rusuna_events` beside polling),
   `events/cron.rs` the five-field cron triggers (croner 5) and `events/webhook.rs` the
   webhooks. Every worker query takes the time from the injected `Clock`.
 - `crates/rusuna-server/src/http_client.rs` (private): `Client::post_json`, hyper 1 with
@@ -174,14 +179,20 @@ syntactic invariants of this plan; they do not establish PostgreSQL result seman
 
 ## Theorems and the audit
 
-A theorem counts when it rules out a broken implementation. `audit/Audit/Compiler.lean`,
-`audit/Audit/Permissions.lean` and `audit/Audit/Acceptance.lean` run [leanassay](https://github.com/conao3/lean-leanassay): `#assay` breaks each function in small ways and runs the theorems on the
-broken versions. `lake -d audit build --wfail` fails when no broken version of a function
-is refuted, when a broken version satisfies every theorem but changes the output (a
-hole), or when no input satisfies a theorem's hypotheses.
+A theorem counts when it rules out a broken implementation. `audit/Audit/Compiler.lean`
+(12 functions), `audit/Audit/Permissions.lean` (7 functions),
+`audit/Audit/Acceptance.lean` (20 functions) and `audit/Audit/Writes.lean` (3 functions)
+run [leanassay](https://github.com/conao3/lean-leanassay): `#assay` breaks each function
+in small ways and runs the theorems on the broken versions. `lake -d audit build --wfail`
+fails when no broken version of a function is refuted, when a broken version satisfies
+every theorem but changes the output (a hole), or when no input satisfies a theorem's
+hypotheses.
 
-The audit covers forty-two functions: 266 broken versions, 194 refuted, 11 with the same output
-on every input tried, 61 stillborn (fail to typecheck or raise an error when run), no hole, no untested version and no timeout.
+The audit covers forty-two functions: 266 broken versions (256 across the thirty-nine
+read, permission and acceptance functions plus 10 across the three write-permission
+insertion functions in `Writes.lean`), 194 refuted (184 plus 10), 11 with the same output
+on every input tried, 61 stillborn (fail to typecheck or raise an error when run), no hole,
+no untested version and no timeout.
 
 - Properties: `quoteChars` and `quoteStringChars` (`unquote_quote`, `unquote_quoteChars`: reading a quoted name
   back gives the name; `unquote_quoteString` and `unquote_quoteStringChars` do the
@@ -195,7 +206,9 @@ on every input tried, 61 stillborn (fail to typecheck or raise an error when run
   `lateralScan_object`, `lateralScan_array` and `lateralScan_aggregate` are proved too;
   the audit checks the complete scan equalities as well as the limit projection.
   They stop an edit of one side only; they do not connect the definition to anything
-  written independently.
+  written independently. `predicateEq_iff`, `predicatesEq_iff` and `hasConjunct_iff`
+  similarly restate structural predicate equality and immediate conjunction membership for
+  the invariant helpers `predicateEq`, `predicatesEq` and `hasConjunct`.
 - `sourceToks` uses `sourceToks_table` and `sourceToks_tokens`; `argumentValid` and
   `acceptsArguments` use `argumentValid_iff` and `acceptsArguments_iff`; `bodySource`,
   `partToks`, `templateToks` and `partShape` use `bodySource_values` and `bodySource_fits`;
@@ -217,10 +230,17 @@ on every input tried, 61 stillborn (fail to typecheck or raise an error when run
   instances supply constant failing scans and errors to the mutator.
 - `resolveExpressions`, `resolveFilter`, `resolveOrder`, `resolveScan`,
   `resolveNodes`, `resolveSelection` and `runSelection` use the Boolean acceptance
-  equalities. `resolveOrder_error` also requires every ordering failure to report
+  equalities (`resolveExpressions_accepts`, `resolveFilter_accepts`,
+  `resolveOrder_accepts`, `resolveScan_accepts`, `resolveNodes_accepts`,
+  `resolveSelection_accepts` and `runSelection_accepts`), together with
+  `resolveSelection_values` and `runSelection_params` on the filter, node and expression
+  resolvers. `resolveOrder_error` also requires every ordering failure to report
   `unknownField` with the table name and the first order field for which `findColumn`
   returns `none`. An audit-only `Inhabited (Except Error Compiled)`
   supplies an error result so the `runSelection` audit checks unconditional rejection.
+- `applyWriteCondition`, `applyWriteCheck` and `applyWritePermission` (`Writes.lean`) use
+  `applyWriteCondition_exact`, `applyWriteCheck_exact` and
+  `applyWritePermission_conditions`: all ten mutations are refuted.
 
 A function added to the block gets a theorem and an `#assay` line in the same change, or
 an entry below. `maxDepth`, `maxFields`, `maxFilterDepth`, `maxInValues` and `rowAlias` are constants
@@ -296,9 +316,10 @@ support the preservation theorems; they are not independent acceptance checks.
 
 The reported properties are fourteen independent properties, stated by twenty-five boundary
 theorems; thirty-six boundary conditions restated next to the implementation; and zero variable-free
-checks. `PROOFS.md` lists every counted statement verbatim. Intermediate value,
-declaration and permission traversal lemmas support those properties and are not counted
-again. The permission guarantees are each non-admin scan's role condition and the
+checks. `PROOFS.md` lists every counted statement verbatim, along with the existential
+acceptance form and the nine supporting lemmas invoked directly by `#assay`. Intermediate
+value, declaration and permission traversal lemmas support those properties and are not
+counted again. The permission guarantees are each non-admin scan's role condition and the
 visibility of user columns. `resolve_tables` follows from the scan condition guarantee.
 
 `acceptsSelection` and its expression, ordering, scan and node helpers describe
@@ -425,9 +446,11 @@ are also tested in autocommit mode without a caller rollback.
   without `order_by` are compared as multisets. The seed has nullable text and floating-point columns, an author without articles,
   articles without comments, and a table with a two-column relationship. A new query gets its GraphQL text, the statement from
   Hasura's Explain API and a reference selection in `cases`.
-- Another 19 differential fixtures use roles `user` and `reviewer`, two session values,
+- Another 19 differential fixtures in `tests/differential.rs` use roles `user` and
+  `reviewer`, three session configurations (`{}`, `user_id = 1` and `user_id = 3`),
   restricted columns, and permissions on root, relationship, aggregate and `EXISTS`
-  scans. Ten Hasura-rejected inputs are checked for rejection. Their SQL snapshots were
+  scans. The same test checks all ten Hasura-rejected permission inputs in
+  `tests/fixtures/permissions/rejections.json`. Their SQL snapshots were
   compared with Hasura v2.51.6 HTTP responses; `tests/fixtures/permissions/metadata.json`
   records the metadata. The same PostgreSQL connection sets `hasura.user` before each
   Hasura statement, including statements that embed the captured session value directly.

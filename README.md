@@ -182,13 +182,14 @@ fields of the query root. This same expanded type graph validates query values a
 aggregate operators. `tests/fixtures/schema.graphql` and
 `tests/fixtures/schema.expanded.graphql` are checked for equality by `make check`.
 
-Supported scalars are `Int` (signed 32-bit GraphQL input), `Float`, `String`, `Boolean`,
+Supported table scalars are `Int` (signed 32-bit GraphQL input), `Float`, `String`, `Boolean`,
 `ID` and the declared string-valued `DateTime`. The database is responsible for validating
-DateTime syntax and SQL column compatibility. Table types need at least one scalar
+DateTime syntax and SQL column compatibility. REST and SOAP definitions may also declare
+`enum` types, `input` objects and `scalar JSON`. Table types need at least one scalar
 column. The row field names `_and`, `_or` and `_not` are reserved for filter operators.
 The generated root types `Mutation` and `Subscription` can't share a name with a
-declared type. Interfaces, unions, enums, custom input definitions, extensions, custom scalar
-coercion and custom directives are outside this mapping format.
+declared type. Interfaces, unions, extensions, custom scalar coercion and custom
+directives are outside this mapping format.
 
 Queries support variables and defaults, aliases, named and inline fragments,
 `@skip` and `@include`, Hasura v2 filters and ordering (single object or list), pagination,
@@ -203,7 +204,8 @@ Documents and variables are bounded to 1 MiB, document nesting to 128 levels and
 expansion to 100,000 visited selections, before the core's tighter selection limits.
 The parser is [async-graphql-parser](https://docs.rs/async-graphql-parser/7.2.1/async_graphql_parser/)
 7.2.1 with async-graphql-value 7.2.1. `Schema::roles()` lists `admin` and every role
-named by a read or write permission.
+named by a table read or write permission, a REST or SOAP type `@permission`, or a `@rest`
+or `@soap` field's `roles` list.
 
 ### Views and materialized views
 
@@ -1411,6 +1413,7 @@ on the JSON values); a column changed only by another `BEFORE` trigger doesn't c
 | `created_at timestamptz` | When the event was recorded (`now()` of the recording transaction). |
 | `status text` | `pending`, `delivered` or `failed`. |
 | `tries integer` | Attempts started. |
+| `claim_token bigint` | Monotonic fencing token incremented on each claim and preserved across `redeliver`. |
 | `next_attempt_at timestamptz` | When the next attempt is due; null means at once. |
 | `locked_until timestamptz` | The lease of the current claim. |
 | `completed_at timestamptz` | When the event became `delivered` or `failed`. |
@@ -1426,8 +1429,8 @@ on the JSON values); a column changed only by another `BEFORE` trigger doesn't c
 `Fn(Event) -> impl Future<Output = Result<(), HandlerError>>`. `Events::webhook(name,
 retry, webhook)` sends them as an HTTP `POST` with `content-type: application/json` and the
 headers of the `Webhook`; a 2xx status is a success. A name has one delivery. The client is
-hyper 1 with rustls (the ring provider and the webpki root certificates), so it builds
-without OpenSSL or CMake.
+hyper 1 with rustls (the aws-lc-rs provider and the webpki root certificates), so it builds
+with a C toolchain and without OpenSSL.
 
 Enable both `graphql` and `events` to create an event destination with `source.webhook("/events")?`. Pass the returned
 `Webhook` to `Events::webhook`. The path is appended to the source's base URL,
@@ -1476,19 +1479,19 @@ claims up to `concurrency` pending events of the names this worker delivers, old
   AND (locked_until IS NULL OR locked_until <= $now) ORDER BY created_at, id LIMIT $n FOR UPDATE OF e SKIP LOCKED
 ```
 
-and in the same statement increments `tries` and sets `locked_until` to now plus the name's
+and in the same statement increments `tries` and `claim_token` and sets `locked_until` to now plus the name's
 `timeout` plus `WorkerOptions::lease_margin` (default 30 seconds). Deliveries run outside
 that transaction, so no connection or lock is held while a handler runs. The result is
-recorded only if `tries` still equals the claimed attempt and the event is pending, so a
-claim that another worker has since taken over can't overwrite the newer result.
+recorded only if `claim_token` still equals the claimed token and the event is pending, so a
+claim that another worker has since taken over, even across `redeliver`, can't overwrite the newer result.
 
 - **Several workers.** Workers in one process or in many claim different rows:
   `SKIP LOCKED` skips the rows another claim is taking, and a claimed row has a lease.
 - **A worker that stops in the middle.** Aborting the worker's task drops its deliveries
-  in progress; a crashed process loses them too. Their events stay pending with a lease,
-  and any worker claims them again when the lease expires. The interrupted attempt counts
-  as an attempt; the event is claimed again even past `max_retries`, since no result was
-  recorded.
+  in progress; a crashed process loses them too. Their events stay pending with a lease.
+  The interrupted attempt counts toward `max_retries + 1`: when the lease expires, another
+  worker claims the event again if retries remain, or marks it `failed` if `tries` has
+  exceeded `max_retries`.
 - **Waiting.** A worker polls every `poll_interval` (default one second). With `listen`
   (default true) it also `LISTEN`s on `rusuna_events` and polls at once when the trigger
   function notifies. The listener (sqlx `PgListener`) keeps one connection of the pool for
@@ -1516,7 +1519,7 @@ events stay.
 
 `CronTrigger::new(name, expression, payload)` takes a five-field expression (minute,
 hour, day of month, month, day of week), evaluated in UTC with
-[croner](https://docs.rs/croner/5.0.1/croner/) 5.0.1. A seconds field and a year field
+[croner](https://docs.rs/croner/5.1.0/croner/) 5.1.0. A seconds field and a year field
 are rejected. A cron trigger needs a handler or webhook of the same name.
 
 On each poll a worker inserts the occurrences that are due since its last poll as
@@ -1636,11 +1639,13 @@ files, including `file:///dev/stdin`. `query compile-sql` accepts `--operation-n
 `--variables` and `--session` (JSON objects or files). `schema expand-sdl` and
 `query compile-sql` require `--role`. `events generate-migration` takes `--triggers`, a
 JSON array of event triggers (default `[]`, the tables and the function only). Global options are `--output json|text|table`
-(default `json`), `--debug`, `--no-debug` and `--version`. Each command level has `help`.
+(default `text` for `import-openapi` and `import-wsdl`, `json` otherwise), `--debug`, `--no-debug` and `--version`. Each command level has `help`.
 JSON keys are `Sdl`, `Sql` (the migration), or `Fields` containing `ResponseKey`, `Sql` and `Params`. Text
 expansion and the migration are raw text; query text is tab-separated and table output adds column names.
-Exit codes are 0 for success, 252 for command syntax or parameter errors, 254 for SDL or
-query errors, 2 for import errors, and 255 for other failures. Diagnostics go to stderr.
+Exit codes are 0 for success, 252 for command syntax or parameter errors, 254 for SDL,
+query or event trigger errors (`events generate-migration`), 2 for import errors, and 255
+for other failures. Domain and import errors write `{"Error": "..."}` JSON to stderr;
+syntax diagnostics go to stderr.
 
 Use `schema check-sdl --schema <mapping>` in a pre-commit check or CI to validate mapping
 SDL without a database or upstream services. It reports the available roles in sorted
@@ -1695,9 +1700,10 @@ separate field, for example `articles_aggregate`.
 
 A `Selection` has public `alias`, `name`, `filter: Option<Filter>`,
 `order_by: Vec<Order>`, `limit: Option<u64>`, `offset: Option<u64>`,
-`fields: Vec<Selection>` and `arguments: Vec<(String, Value)>` (the arguments of a native
-query root, in declared order). Its builders are `alias`, `filter`, `order_by`, `limit`,
-`offset`, `field` and `argument`. `filter` sets the entire expression; combine predicates explicitly:
+`fields: Vec<Selection>`, `mutation: Option<MutationArguments>`,
+`primary_key: Option<(String, Vec<(String, Value)>)>` and `arguments: Vec<(String, Value)>`
+(the arguments of a native query or function root, in declared order). Its builders are
+`alias`, `filter`, `order_by`, `limit`, `offset`, `field` and `argument`. `filter` sets the entire expression; combine predicates explicitly:
 
 ```rust
 use rusuna::{Comparison, Filter, Selection, Value};

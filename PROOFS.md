@@ -1,7 +1,10 @@
 # Theorem statements
 
-These statements are copied from the `model` block in `src/compiler.rs`. Definitions
-and proof terms there are authoritative. The properties apply to all Lean schemas,
+These statements are copied verbatim from the `model` block in `src/compiler.rs`: all
+sixty-one counted boundary statements (twenty-five independent property statements and
+thirty-six restated conditions), together with the existential acceptance form and the nine
+supporting lemmas invoked directly by `#assay` in `audit/Audit/`. Definitions
+and proof terms in `src/compiler.rs` are authoritative. The properties apply to all Lean schemas,
 sessions and selections. A successful resolution is required where stated. The scope is
 the compiler in `rusuna`. PostgreSQL execution and subscription polling in
 `rusuna_server::postgres` are covered by Rust tests.
@@ -527,6 +530,63 @@ theorem resolveSelection_ok_iff (schema : Schema) (root : Selection) :
     (∃ query, resolveSelection schema root = .ok query) ↔ acceptsSelection schema root = true
 ```
 
+`audit/Audit/Acceptance.lean` also invokes the following nine supporting lemmas directly
+in `#assay` (not counted separately from the sixty-one boundary statements above):
+
+```lean
+theorem bodySource_values (table : Table) (arguments : List (String × Value)) (body : Body) :
+    sourceValues (bodySource table arguments body) = argumentValues arguments body
+```
+
+```lean
+theorem bodySource_fits (table : Table) (arguments : List (String × Value)) (body : Body) :
+    sourceFits table body (bodySource table arguments body) = true
+```
+
+```lean
+theorem resolveSelection_values (schema : Schema) (root : Selection) :
+    match resolveSelection schema root with
+    | .ok query => queryValues query = rootValues schema root ++ selectionValues root
+    | .error _ => True
+```
+
+```lean
+theorem runSelection_params (schema : Schema) (root : Selection) :
+    match runSelection schema root with
+    | .ok compiled => compiled.params = rootValues schema root ++ selectionValues root
+    | .error _ => True
+```
+
+```lean
+theorem resolveExpressions_accepts (schema : Schema) (table : Table) (depth : Nat)
+    (es : List (Expression String Value)) :
+    (resolveExpressions schema table depth es).isOk = acceptsExpressions schema table depth es
+```
+
+```lean
+theorem resolveFilter_accepts (schema : Schema) (table : Table) (conds : Option (Expression String Value)) :
+    (resolveFilter schema table conds).isOk = acceptsFilter schema table conds
+```
+
+```lean
+theorem resolveOrder_accepts (table : Table) (order : List Order) :
+    (resolveOrder table order).isOk = acceptsOrder table order
+```
+
+```lean
+theorem resolveScan_accepts (schema : Schema) (table : Table) (body : Body) (arguments : List (String × Value))
+    (conds : Option (Expression String Value)) (order : List Order) (limit offset : Option Nat) :
+    (resolveScan schema table body arguments conds order limit offset).isOk =
+      acceptsScan schema table body arguments conds order
+```
+
+```lean
+theorem resolveNodes_accepts (schema : Schema) (table : Table) (depth : Nat) (mode : Mode)
+    (scanOrder : List (String × Direction)) (selections : List Selection) :
+    (resolveNodes schema table depth mode scanOrder selections).isOk =
+      acceptsNodes schema table depth mode selections
+```
+
 ## Boundary
 
 Rust handles role visibility, template rendering, HTTP execution, and response validation for REST and SOAP data sources. SOAP projects XML to JSON for the shared HTTP data-source runtime. Rust writes RPC literal and encoded requests, expands encoded references within node, depth, and byte budgets, and reconstructs MTOM responses within the HTTP body limit. The WSDL 1.1 importer generates SDL for document/literal, rpc/literal, and rpc/encoded bindings. Local HTTP tests check both SOAP versions, reference and array projection, MIME faults and size limits, and execution through generated SDL. Rust also renders fixed SOAP headers, generates WS-Security and WS-Addressing values per HTTP attempt, and projects response header text. The request keys use stable inputs for deduplication, shared polls, and pagination loop detection. In-memory row permissions, filters, limits, aggregates, remote relationships, batching, pagination, and subscription polling run in Rust. The HTTP integration tests cover these behaviors, including session isolation for SOAP and REST responses.
@@ -615,8 +675,11 @@ is an instance of `slots_numbered`. These supporting statements are not counted 
 
 ## Mutation audit
 
-The strict audit targets forty-two functions: 266 mutations, 194 killed, zero holes,
-11 equivalent on sampled inputs, zero untested, zero timed out and 61 stillborn.
+The strict audit (`audit/Audit/Compiler.lean`, `Permissions.lean`, `Acceptance.lean` and
+`Writes.lean`) targets forty-two functions: 266 mutations (256 across the thirty-nine
+read, permission and acceptance functions plus 10 across the three write-permission
+insertion functions), 194 killed (184 plus 10), zero holes, 11 equivalent on sampled
+inputs, zero untested, zero timed out and 61 stillborn.
 `make survey` reports the functions outside the strict audit:
 
 | Group | Functions | Mutations | Killed | Holes | Equivalent on sampled inputs | Untested | Timed out | Stillborn |

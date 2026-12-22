@@ -5,18 +5,36 @@
 # database as a URL.
 set -euo pipefail
 
+usage() {
+	echo "Usage: with-postgres.sh FILE.sql... -- COMMAND..." >&2
+	exit 2
+}
+
 files=()
-while [ "$1" != "--" ]; do
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do
 	files+=("$1")
 	shift
 done
+if [ $# -eq 0 ]; then
+	usage
+fi
 shift
+if [ $# -eq 0 ]; then
+	usage
+fi
 
-dir=$(mktemp -d "${TMPDIR:-/tmp}/rusuna.XXXXXX")
+tmpdir=${TMPDIR:-/tmp}
+if [ "${#tmpdir}" -gt 60 ]; then
+	tmpdir=/tmp
+fi
+tmpdir=${tmpdir%/}
+dir=$(mktemp -d "${tmpdir:-/}/rusuna.XXXXXX")
 trap 'pg_ctl -D "$dir/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
 initdb -D "$dir/data" -U postgres -A trust --no-sync >/dev/null
 pg_ctl -D "$dir/data" -l "$dir/log" -o "-c listen_addresses='' -c unix_socket_directories='$dir' -c shared_preload_libraries=pg_stat_statements" -w start >/dev/null
-for file in "${files[@]}"; do
-	psql -h "$dir" -U postgres -q -v ON_ERROR_STOP=1 -f "$file"
-done
+if [ "${#files[@]}" -gt 0 ]; then
+	for file in "${files[@]}"; do
+		psql -h "$dir" -U postgres -q -v ON_ERROR_STOP=1 -f "$file"
+	done
+fi
 RUSUNA_POSTGRES="host=$dir user=postgres dbname=postgres" DATABASE_URL="postgres:///postgres?host=$dir&user=postgres" "$@"

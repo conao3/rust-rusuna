@@ -208,6 +208,7 @@ fn permission_results_equal_hasura_for_each_role_and_session() {
     }
     let rejected: Vec<(String, String)> =
         serde_json::from_str(include_str!("fixtures/permissions/rejections.json")).unwrap();
+    assert_eq!(rejected.len(), 10);
     for (role, query) in rejected {
         let session = rusuna::Session::new(role).variable("user_id", Value::Int(3));
         assert!(
