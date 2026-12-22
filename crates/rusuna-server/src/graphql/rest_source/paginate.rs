@@ -70,6 +70,27 @@ pub(super) struct Page {
     pub cursor: Option<String>,
 }
 
+const MAX_PAGINATED_ITEMS: usize = 10_000;
+const MAX_PAGINATED_BYTES: usize = 16 * 1024 * 1024;
+
+fn json_bytes(value: &Json) -> usize {
+    match value {
+        Json::Null => 4,
+        Json::Bool(true) => 4,
+        Json::Bool(false) => 5,
+        Json::Number(_) => 16,
+        Json::String(text) => text.len().saturating_add(2),
+        Json::Array(items) => items
+            .iter()
+            .fold(2usize, |acc, item| acc.saturating_add(json_bytes(item))),
+        Json::Object(map) => map.iter().fold(2usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(json_bytes(v))
+                .saturating_add(4)
+        }),
+    }
+}
+
 pub(super) async fn pages<K, F>(
     field: &RestField,
     mut request: K,
@@ -85,6 +106,7 @@ where
     let unexpected = || unexpected_response(soap);
     let mut visited = std::collections::HashSet::new();
     let mut items = Vec::new();
+    let mut total_bytes = 0usize;
     for page in 1..=*max_pages {
         if !visited.insert(request.clone()) {
             break;
@@ -100,6 +122,21 @@ where
             _ => return Err(unexpected()),
         };
         let size = rows.len();
+        if items.len().saturating_add(size) > MAX_PAGINATED_ITEMS {
+            return Err(coded(
+                "the paginated response exceeded the item limit",
+                "too-large",
+            ));
+        }
+        for row in &rows {
+            total_bytes = total_bytes.saturating_add(json_bytes(row));
+            if total_bytes > MAX_PAGINATED_BYTES {
+                return Err(coded(
+                    "the paginated response exceeded the size limit",
+                    "too-large",
+                ));
+            }
+        }
         items.append(&mut rows);
         if page == *max_pages {
             break;

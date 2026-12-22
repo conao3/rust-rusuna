@@ -10,7 +10,45 @@ use rusuna::{Compiled, RestRelation};
 use sqlx::PgConnection;
 
 #[cfg(feature = "postgres")]
-type Prepared = HashMap<String, Arc<OnceCell<Multiplexed>>>;
+const MAX_PREPARED_ENTRIES: usize = 512;
+
+#[cfg(feature = "postgres")]
+#[derive(Default)]
+struct Prepared {
+    entries: HashMap<String, Arc<OnceCell<Multiplexed>>>,
+    order: std::collections::VecDeque<String>,
+}
+
+#[cfg(feature = "postgres")]
+impl Prepared {
+    fn get_or_insert(&mut self, sql: &str) -> Arc<OnceCell<Multiplexed>> {
+        if let Some(entry) = self.entries.get(sql) {
+            return entry.clone();
+        }
+        while self.entries.len() >= MAX_PREPARED_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        let cell = Arc::new(OnceCell::new());
+        let key = sql.to_owned();
+        self.order.push_back(key.clone());
+        self.entries.insert(key, cell.clone());
+        cell
+    }
+
+    fn remove_if_same(&mut self, sql: &str, cell: &Arc<OnceCell<Multiplexed>>) {
+        if self
+            .entries
+            .get(sql)
+            .is_some_and(|existing| Arc::ptr_eq(existing, cell))
+        {
+            self.entries.remove(sql);
+            self.order.retain(|key| key != sql);
+        }
+    }
+}
 
 pub(super) type Outcomes = HashMap<String, Outcome>;
 
@@ -328,14 +366,21 @@ impl MultiplexedCache {
         let cached = self
             .0
             .lock()
-            .unwrap()
-            .entry(compiled.sql.clone())
-            .or_default()
-            .clone();
-        let prepared = cached
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(&compiled.sql);
+        let prepared = match cached
             .get_or_try_init(|| Multiplexed::prepare(connection, compiled))
             .await
-            .map_err(|error| execution_error(&error))?;
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove_if_same(&compiled.sql, &cached);
+                return Err(execution_error(&error));
+            }
+        };
         let mut positions = Vec::new();
         let mut arguments = Vec::new();
         for (index, params) in params {

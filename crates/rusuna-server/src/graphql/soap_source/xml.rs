@@ -6,10 +6,13 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{QName, ResolveResult};
 use quick_xml::{NsReader, Reader, XmlVersion};
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 pub(super) const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const MAX_DEPTH: usize = 128;
+const MAX_NODES: usize = 65_536;
+const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 fn xml_char(c: char) -> bool {
     matches!(c, '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
@@ -63,7 +66,7 @@ fn decode<'a>(data: &'a [u8], charset: Option<&str>) -> Option<Cow<'a, str>> {
 
 struct Element {
     name: String,
-    namespace: String,
+    namespace: Arc<str>,
     attributes: Vec<Attribute>,
     nil: bool,
     array: bool,
@@ -74,14 +77,19 @@ struct Element {
 #[derive(Clone)]
 struct Attribute {
     name: String,
-    namespace: String,
+    namespace: Arc<str>,
     value: String,
 }
 
 impl Element {
-    fn new(start: &BytesStart<'_>, reader: &NsReader<&[u8]>) -> Option<Self> {
+    fn new(
+        start: &BytesStart<'_>,
+        reader: &NsReader<&[u8]>,
+        namespaces: &mut HashSet<Arc<str>>,
+        text_bytes: &mut usize,
+    ) -> Option<Self> {
         let (ns, name) = reader.resolver().resolve_element(start.name());
-        let ns = namespace(ns)?;
+        let ns = namespace(ns, namespaces, text_bytes)?;
         let is_encoding = |uri: &str| {
             [SoapVersion::V1_1, SoapVersion::V1_2]
                 .into_iter()
@@ -89,7 +97,7 @@ impl Element {
         };
         let mut element = Self {
             name: name.as_ref().to_owned(),
-            array: name.as_ref() == "Array" && is_encoding(ns.as_str()),
+            array: name.as_ref() == "Array" && is_encoding(ns.as_ref()),
             namespace: ns,
             attributes: Vec::new(),
             nil: false,
@@ -106,16 +114,19 @@ impl Element {
                 continue;
             }
             let (ns, name) = reader.resolver().resolve_attribute(attribute.key);
-            let ns = namespace(ns)?;
+            let ns = namespace(ns, namespaces, text_bytes)?;
             let name = name.as_ref();
-            element.nil |= ns == XSI && name == "nil" && matches!(value.trim(), "true" | "1");
-            if ns == XSI && name == "type" {
+            charge_text(text_bytes, name.len().saturating_add(value.len()))?;
+            element.nil |=
+                ns.as_ref() == XSI && name == "nil" && matches!(value.trim(), "true" | "1");
+            if ns.as_ref() == XSI && name == "type" {
                 let (uri, local) = reader.resolver().resolve_element(QName(value.trim()));
                 element.array |= local.as_ref() == "Array"
-                    && namespace(uri).is_some_and(|uri| is_encoding(uri.as_str()));
+                    && namespace(uri, namespaces, text_bytes)
+                        .is_some_and(|uri| is_encoding(uri.as_ref()));
             }
             element.array |=
-                is_encoding(ns.as_str()) && matches!(name, "arrayType" | "itemType" | "arraySize");
+                is_encoding(ns.as_ref()) && matches!(name, "arrayType" | "itemType" | "arraySize");
             element.attributes.push(Attribute {
                 name: name.to_owned(),
                 namespace: ns,
@@ -126,13 +137,13 @@ impl Element {
     }
 
     fn matches(&self, name: &str, namespace: &str, ignore: bool) -> bool {
-        self.name == name && (ignore || self.namespace == namespace)
+        self.name == name && (ignore || self.namespace.as_ref() == namespace)
     }
 
     fn attribute(&self, name: &str, namespace: &str) -> Option<&str> {
         self.attributes
             .iter()
-            .find(|attribute| attribute.name == name && attribute.namespace == namespace)
+            .find(|attribute| attribute.name == name && attribute.namespace.as_ref() == namespace)
             .map(|attribute| attribute.value.as_str())
     }
 
@@ -195,12 +206,37 @@ impl Element {
     }
 }
 
-fn namespace(resolved: ResolveResult<'_>) -> Option<String> {
+fn charge_text(remaining: &mut usize, bytes: usize) -> Option<()> {
+    *remaining = remaining.checked_sub(bytes)?;
+    Some(())
+}
+
+fn intern_namespace(
+    uri: &str,
+    namespaces: &mut HashSet<Arc<str>>,
+    text_bytes: &mut usize,
+) -> Option<Arc<str>> {
+    if let Some(existing) = namespaces.get(uri) {
+        return Some(existing.clone());
+    }
+    charge_text(text_bytes, uri.len())?;
+    let shared: Arc<str> = Arc::from(uri);
+    namespaces.insert(shared.clone());
+    Some(shared)
+}
+
+fn namespace(
+    resolved: ResolveResult<'_>,
+    namespaces: &mut HashSet<Arc<str>>,
+    text_bytes: &mut usize,
+) -> Option<Arc<str>> {
     match resolved {
-        ResolveResult::Unbound => Some(String::new()),
+        ResolveResult::Unbound => intern_namespace("", namespaces, text_bytes),
         ResolveResult::Bound(uri) => {
             let uri = quick_xml::escape::unescape(uri.as_ref()).ok()?;
-            uri.chars().all(xml_char).then(|| uri.into_owned())
+            uri.chars()
+                .all(xml_char)
+                .then(|| intern_namespace(uri.as_ref(), namespaces, text_bytes))?
         }
         ResolveResult::Unknown(_) => None,
     }
@@ -215,10 +251,19 @@ fn parse(text: &str) -> Option<Element> {
     reader.config_mut().expand_empty_elements = true;
     let mut root = None;
     let mut stack = Vec::<Element>::new();
+    let mut namespaces = HashSet::new();
+    let mut nodes_left = MAX_NODES;
+    let mut text_bytes = MAX_TEXT_BYTES;
     loop {
         match reader.read_event().ok()? {
             Event::Start(start) if stack.len() < MAX_DEPTH && root.is_none() => {
-                stack.push(Element::new(&start, &reader)?);
+                nodes_left = nodes_left.checked_sub(1)?;
+                stack.push(Element::new(
+                    &start,
+                    &reader,
+                    &mut namespaces,
+                    &mut text_bytes,
+                )?);
             }
             Event::End(_) => {
                 let element = stack.pop()?;
@@ -234,6 +279,7 @@ fn parse(text: &str) -> Option<Element> {
                     if text.contains("]]>") {
                         return None;
                     }
+                    charge_text(&mut text_bytes, text.len())?;
                     element.text.push_str(&text);
                 } else if !text
                     .bytes()
@@ -242,7 +288,11 @@ fn parse(text: &str) -> Option<Element> {
                     return None;
                 }
             }
-            Event::CData(text) => stack.last_mut()?.text.push_str(&text.xml10_content()),
+            Event::CData(text) => {
+                let text = text.xml10_content();
+                charge_text(&mut text_bytes, text.len())?;
+                stack.last_mut()?.text.push_str(&text);
+            }
             Event::GeneralRef(reference) => {
                 let text = reference.xml10_content();
                 let value = reference
@@ -256,10 +306,11 @@ fn parse(text: &str) -> Option<Element> {
                         "quot" => Some('"'),
                         _ => None,
                     })?;
-                stack.last_mut()?.text.push(value);
                 if !xml_char(value) {
                     return None;
                 }
+                charge_text(&mut text_bytes, value.len_utf8())?;
+                stack.last_mut()?.text.push(value);
             }
             Event::Decl(declaration)
                 if stack.is_empty()
@@ -904,7 +955,7 @@ fn expand_encoded(body: &Element, version: SoapVersion, limit: usize) -> Option<
     Some(Some(expansion.element(
         body,
         &body.name,
-        &body.namespace,
+        body.namespace.clone(),
         0,
     )?))
 }
@@ -937,7 +988,7 @@ impl<'a> Expansion<'a> {
         &mut self,
         source: &'a Element,
         name: &str,
-        namespace: &str,
+        namespace: Arc<str>,
         depth: usize,
     ) -> Option<Element> {
         if depth >= MAX_DEPTH {
@@ -965,7 +1016,7 @@ impl<'a> Expansion<'a> {
             return Some(element);
         }
         let attributes = source.attributes.iter().filter(|attr| {
-            attr.namespace != self.references.namespace
+            attr.namespace.as_ref() != self.references.namespace
                 || (attr.name != "id" && attr.name != self.references.reference)
         });
         let bytes = name.len()
@@ -980,11 +1031,11 @@ impl<'a> Expansion<'a> {
         let children = source
             .children
             .iter()
-            .map(|child| self.element(child, &child.name, &child.namespace, depth + 1))
+            .map(|child| self.element(child, &child.name, child.namespace.clone(), depth + 1))
             .collect::<Option<_>>()?;
         Some(Element {
             name: name.to_owned(),
-            namespace: namespace.to_owned(),
+            namespace,
             attributes,
             nil: source.nil,
             array: source.array,
@@ -1040,5 +1091,26 @@ fn scalar(name: &str, raw: &str) -> Json {
             .map(|_| Json::String(text.into()))
             .unwrap_or_else(|_| invalid()),
         _ => Json::String(raw.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_interns_namespaces_and_bounds_nodes() {
+        let ns = format!("http://example.com/{}", "a".repeat(64));
+        let ok_xml = format!("<root xmlns=\"{ns}\"><a/><a/><a/></root>");
+        let parsed = parse(&ok_xml).unwrap();
+        assert_eq!(parsed.children.len(), 3);
+        assert!(Arc::ptr_eq(&parsed.namespace, &parsed.children[0].namespace));
+
+        let mut too_many = format!("<root xmlns=\"{ns}\">");
+        for _ in 0..=MAX_NODES {
+            too_many.push_str("<e/>");
+        }
+        too_many.push_str("</root>");
+        assert!(parse(&too_many).is_none());
     }
 }
