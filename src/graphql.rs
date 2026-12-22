@@ -250,6 +250,27 @@ fn named(ty: &Type) -> &str {
     }
 }
 
+fn position(prefix: &str) -> Pos {
+    let mut line = 1;
+    let mut column = 1;
+    let mut chars = prefix.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            line += 1;
+            column = 1;
+        } else if c == '\n' {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    Pos { line, column }
+}
+
 fn bounded(text: &str) -> Result<(), Error> {
     if text.len() > MAX_DOCUMENT_BYTES {
         return Err(error(Pos::default(), "document exceeds the byte limit"));
@@ -258,15 +279,26 @@ fn bounded(text: &str) -> Result<(), Error> {
     let mut i = 0;
     let mut depth = 0usize;
     let mut parentheses = 0usize;
-    let mut keys: Vec<Option<std::collections::BTreeSet<&str>>> = Vec::new();
+    let mut after_equals = false;
+    let mut keys: Vec<(bool, Option<std::collections::BTreeSet<&str>>)> = Vec::new();
     while i < bytes.len() {
+        if bytes[i..].starts_with("\u{feff}".as_bytes()) {
+            i += 3;
+            continue;
+        }
         match bytes[i] {
+            b' ' | b'\t' | b'\n' | b'\r' | b',' => i += 1,
+            b'=' => {
+                after_equals = true;
+                i += 1;
+            }
             b'#' => {
-                while i < bytes.len() && bytes[i] != b'\n' {
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
                     i += 1;
                 }
             }
             b'"' => {
+                after_equals = false;
                 let block = bytes[i..].starts_with(b"\"\"\"");
                 i += if block { 3 } else { 1 };
                 while i < bytes.len() {
@@ -290,9 +322,13 @@ fn bounded(text: &str) -> Result<(), Error> {
                 }
             }
             b'{' | b'[' | b'(' => {
-                keys.push(
-                    (bytes[i] == b'{' && parentheses > 0).then(std::collections::BTreeSet::new),
-                );
+                let in_value =
+                    parentheses > 0 || after_equals || keys.last().is_some_and(|(v, _)| *v);
+                after_equals = false;
+                keys.push((
+                    in_value,
+                    (bytes[i] == b'{' && in_value).then(std::collections::BTreeSet::new),
+                ));
                 if bytes[i] == b'(' {
                     parentheses += 1;
                 }
@@ -303,6 +339,7 @@ fn bounded(text: &str) -> Result<(), Error> {
                 i += 1;
             }
             b'}' | b']' | b')' => {
+                after_equals = false;
                 keys.pop();
                 if bytes[i] == b')' {
                     parentheses = parentheses.saturating_sub(1);
@@ -311,6 +348,7 @@ fn bounded(text: &str) -> Result<(), Error> {
                 i += 1;
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                after_equals = false;
                 let start = i;
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
@@ -319,12 +357,18 @@ fn bounded(text: &str) -> Result<(), Error> {
                 let mut next = i;
                 loop {
                     while next < bytes.len()
-                        && (bytes[next].is_ascii_whitespace() || bytes[next] == b',')
+                        && (bytes[next].is_ascii_whitespace()
+                            || bytes[next] == b','
+                            || bytes[next..].starts_with("\u{feff}".as_bytes()))
                     {
-                        next += 1;
+                        next += if bytes[next..].starts_with("\u{feff}".as_bytes()) {
+                            3
+                        } else {
+                            1
+                        };
                     }
                     if next < bytes.len() && bytes[next] == b'#' {
-                        while next < bytes.len() && bytes[next] != b'\n' {
+                        while next < bytes.len() && !matches!(bytes[next], b'\n' | b'\r') {
                             next += 1;
                         }
                     } else {
@@ -332,20 +376,19 @@ fn bounded(text: &str) -> Result<(), Error> {
                     }
                 }
                 if bytes.get(next) == Some(&b':')
-                    && let Some(Some(keys)) = keys.last_mut()
+                    && let Some((_, Some(keys))) = keys.last_mut()
                     && !keys.insert(name)
                 {
-                    let prefix = &text[..start];
                     return Err(error(
-                        Pos {
-                            line: prefix.bytes().filter(|b| *b == b'\n').count() + 1,
-                            column: prefix.rsplit('\n').next().unwrap().chars().count() + 1,
-                        },
+                        position(&text[..start]),
                         format!("repeated input field {name}"),
                     ));
                 }
             }
-            _ => i += 1,
+            _ => {
+                after_equals = false;
+                i += 1;
+            }
         }
     }
     Ok(())

@@ -932,6 +932,7 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
     let (mutation_roots, primary_roots) = writes::definitions(
         &tables,
         &scalar_fields,
+        &objects,
         &mut defs,
         &query,
         &mut mutation_fields,
@@ -964,25 +965,29 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
         render_type("type", "Mutation", mutation_fields),
         mutation_pos,
     )?;
-    let subscription = defs[&query]
-        .lines()
-        .filter(|line| {
-            let field = line
-                .trim_start()
-                .split(['(', ':'])
-                .next()
-                .unwrap_or_default();
-            rest.fields
-                .get(&(query.clone(), field.into()))
-                .is_none_or(|field| field.subscribe)
-        })
-        .map(|line| format!("{line}\n"))
-        .collect::<String>()
-        .replacen(&format!("type {query} "), "type Subscription ", 1);
-    let subscription = if subscription == "type Subscription {\n}\n" {
+    let subscription = if defs[&query] == format!("type {query}\n") {
         "type Subscription\n".into()
     } else {
-        subscription
+        let subscription = defs[&query]
+            .lines()
+            .filter(|line| {
+                let field = line
+                    .trim_start()
+                    .split(['(', ':'])
+                    .next()
+                    .unwrap_or_default();
+                rest.fields
+                    .get(&(query.clone(), field.into()))
+                    .is_none_or(|field| field.subscribe)
+            })
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+            .replacen(&format!("type {query} "), "type Subscription ", 1);
+        if subscription == "type Subscription {\n}\n" {
+            "type Subscription\n".into()
+        } else {
+            subscription
+        }
     };
     insert(
         &mut defs,

@@ -272,6 +272,7 @@ impl Context<'_> {
         set: &Positioned<SelectionSet>,
         parent: &str,
         depth: usize,
+        root: bool,
     ) -> Result<Vec<Selection>, Error> {
         if depth > MAX_DOCUMENT_DEPTH {
             return Err(error(
@@ -280,6 +281,7 @@ impl Context<'_> {
             ));
         }
         let mut out = Vec::new();
+        let mut index = FieldIndex::default();
         for item in &set.node.items {
             self.budget = self
                 .budget
@@ -299,7 +301,7 @@ impl Context<'_> {
                             format!("fragment cannot apply to {parent}"),
                         ));
                     }
-                    self.fields(&fragment.node.selection_set, parent, depth + 1)?
+                    self.fields(&fragment.node.selection_set, parent, depth + 1, root)?
                 }
                 async_graphql_parser::types::Selection::FragmentSpread(spread) => {
                     let name = spread.node.fragment_name.node.to_string();
@@ -321,14 +323,15 @@ impl Context<'_> {
                             ),
                         ));
                     }
-                    let fields = self.fields(&fragment.node.selection_set, parent, depth + 1)?;
+                    let fields =
+                        self.fields(&fragment.node.selection_set, parent, depth + 1, root)?;
                     self.visiting.remove(&name);
                     fields
                 }
             };
             if include {
                 for field in fields {
-                    merge(&mut out, field, item.pos)?;
+                    merge(&mut out, &mut index, field, item.pos, !root)?;
                 }
             }
         }
@@ -537,7 +540,7 @@ impl Context<'_> {
         selection.primary_key = primary.map(|target| (target, keys));
         let child_type = named(&spec.node.ty.node);
         if matches!(self.schema.types.get(child_type), Some(TypeKind::Object(_))) {
-            selection.fields = self.fields(&f.selection_set, child_type, depth + 1)?;
+            selection.fields = self.fields(&f.selection_set, child_type, depth + 1, false)?;
         } else if !f.selection_set.node.items.is_empty() {
             return Err(error(field.pos, "scalar fields cannot have selections"));
         }
@@ -545,8 +548,18 @@ impl Context<'_> {
     }
 }
 
-fn merge(fields: &mut Vec<Selection>, field: Selection, pos: Pos) -> Result<(), Error> {
-    if let Some(existing) = fields.iter_mut().find(|s| s.alias == field.alias) {
+#[derive(Default)]
+struct FieldIndex(BTreeMap<String, (usize, FieldIndex)>);
+
+fn merge(
+    fields: &mut Vec<Selection>,
+    index: &mut FieldIndex,
+    field: Selection,
+    pos: Pos,
+    limit_fields: bool,
+) -> Result<(), Error> {
+    if let Some((i, child_index)) = index.0.get_mut(&field.alias) {
+        let existing = &mut fields[*i];
         if existing.name != field.name
             || existing.filter != field.filter
             || existing.order_by != field.order_by
@@ -558,10 +571,25 @@ fn merge(fields: &mut Vec<Selection>, field: Selection, pos: Pos) -> Result<(), 
         {
             return Err(error(pos, "conflicting fields with the same response key"));
         }
-        for child in field.fields {
-            merge(&mut existing.fields, child, pos)?;
+        if !field.fields.is_empty() {
+            if child_index.0.is_empty() && !existing.fields.is_empty() {
+                for (idx, item) in existing.fields.iter().enumerate() {
+                    child_index
+                        .0
+                        .insert(item.alias.clone(), (idx, FieldIndex::default()));
+                }
+            }
+            for child in field.fields {
+                merge(&mut existing.fields, child_index, child, pos, true)?;
+            }
         }
     } else {
+        if limit_fields && fields.len() >= crate::MAX_FIELDS {
+            return Err(error(pos, "selection exceeds the field limit"));
+        }
+        index
+            .0
+            .insert(field.alias.clone(), (fields.len(), FieldIndex::default()));
         fields.push(field);
     }
     Ok(())
@@ -989,6 +1017,7 @@ pub(super) fn parse(
             &schema.query
         }),
         0,
+        parent.is_none(),
     )?;
     if operation.node.ty == OperationType::Subscription && fields.len() != 1 {
         return Err(error(

@@ -432,3 +432,149 @@ fn input_and_fragment_recursion_is_bounded_on_a_small_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn carriage_return_comments_and_sdl_default_duplicate_keys_are_checked() {
+    let schema = common::schema();
+    let deep = format!(
+        "#\r{{ author(where: {}{{}}{}) {{ id }} }}",
+        "{_not:".repeat(200),
+        "}".repeat(200)
+    );
+    let err = schema
+        .compile(&deep, &json!({}), None, &rusuna::Session::new("admin"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Document { message, .. } if message.contains("exceeds the nesting limit")),
+        "{err:?}"
+    );
+
+    let repeated = "#\r{ author(where: {id: {_eq: 1, _eq: 2}}) { id } }";
+    let err = schema
+        .compile(repeated, &json!({}), None, &rusuna::Session::new("admin"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Document { message, line: 2, .. } if message == "repeated input field _eq"),
+        "{err:?}"
+    );
+
+    let repeated_crlf = "#\r\n{ author(where: {id: {_eq: 1, _eq: 2}}) { id } }";
+    let err = schema
+        .compile(
+            repeated_crlf,
+            &json!({}),
+            None,
+            &rusuna::Session::new("admin"),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Document { message, line: 2, .. } if message == "repeated input field _eq"),
+        "{err:?}"
+    );
+
+    for sdl in [
+        "input Sub { a: Int }\ninput Filter { sub: Sub = { a: 1, a: 2 } }\ntype Query",
+        "input Sub { a: Int }\ninput Filter { list: [Sub!] = [{ a: 1, a: 2 }] }\ntype Query",
+    ] {
+        let err = Schema::from_sdl(sdl).unwrap_err();
+        assert!(
+            matches!(&err, Error::Document { message, line: 2, .. } if message == "repeated input field a"),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
+fn empty_query_root_handles_primary_keys_and_subscriptions() {
+    let bare = Schema::from_sdl("type Query").unwrap();
+    let bare_sdl = bare.expanded_sdl("admin").unwrap();
+    let parsed = async_graphql_parser::parse_schema(&bare_sdl).unwrap();
+    let names: Vec<_> = parsed
+        .definitions
+        .iter()
+        .filter_map(|d| match d {
+            async_graphql_parser::types::TypeSystemDefinition::Type(t) => {
+                Some(t.node.name.node.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names.iter().filter(|&&n| n == "Query").count(), 1);
+    assert_eq!(names.iter().filter(|&&n| n == "Mutation").count(), 1);
+    assert_eq!(names.iter().filter(|&&n| n == "Subscription").count(), 1);
+
+    let pk = Schema::from_sdl(
+        "type A @table(name: \"a\") @primary_key(columns: [\"id\"]) { id: Int! }\ntype Query",
+    )
+    .unwrap();
+    let pk_sdl = pk.expanded_sdl("admin").unwrap();
+    async_graphql_parser::parse_schema(&pk_sdl).unwrap();
+    let compiled = pk
+        .compile(
+            "{ A_by_pk(id: 7) { id } }",
+            &json!({}),
+            None,
+            &rusuna::Session::new("admin"),
+        )
+        .unwrap();
+    assert_eq!(compiled.len(), 1);
+    assert_eq!(compiled[0].compiled.params, vec![rusuna::Value::Int(7)]);
+}
+
+#[test]
+fn colliding_mutation_roots_and_invalid_constraints_are_rejected_with_positions() {
+    let err = Schema::from_sdl(
+        "type a @table(name: \"a\") { id: Int! }\ntype a_one @table(name: \"a_one\") { id: Int! }\ntype Query",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, Error::Document { message, line: 2, .. } if message.contains("insert_a_one")),
+        "{err:?}"
+    );
+
+    let err = Schema::from_sdl(
+        "type a @table(name: \"a\") @primary_key(columns: [\"id\"]) { id: Int! }\ntype a_by_pk @table(name: \"a_by_pk\") { id: Int! }\ntype Query",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, Error::Document { message, line: 2, .. } if message.contains("update_a_by_pk")),
+        "{err:?}"
+    );
+
+    let err = Schema::from_sdl(
+        "type OrderItem @table(name: \"order-items\")\n  @primary_key(columns: [\"id\"]) {\n  id: Int!\n}\ntype Query",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, Error::Document { message, line: 2, .. } if message.contains("constraint")),
+        "{err:?}"
+    );
+
+    assert!(
+        Schema::from_sdl(
+            "type OrderItem @table(name: \"order-items\") @primary_key(columns: [\"id\"], constraint: \"order_items_pkey\") { id: Int! }\ntype Query",
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn hundred_thousand_aliases_fail_quickly() {
+    let schema = common::schema();
+    let mut query = String::with_capacity(900_000);
+    query.push_str("{ author {");
+    for i in 0..100_000 {
+        use std::fmt::Write as _;
+        write!(query, " a{i}:id").unwrap();
+    }
+    query.push_str(" } }");
+    let started = std::time::Instant::now();
+    let err = schema
+        .compile(&query, &json!({}), None, &rusuna::Session::new("admin"))
+        .unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(
+        matches!(&err, Error::Document { message, .. } if message.contains("field limit")),
+        "{err:?}"
+    );
+}

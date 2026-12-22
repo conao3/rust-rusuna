@@ -7,9 +7,19 @@ use std::collections::BTreeSet;
 
 type MutationRoots = BTreeMap<String, (String, WriteKind, bool, bool)>;
 
+fn valid_enum_name(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    !matches!(value, "true" | "false" | "null")
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 pub(super) fn definitions(
     tables: &[Table],
     fields: &BTreeMap<String, Vec<(String, String)>>,
+    objects: &BTreeMap<String, Positioned<TypeDefinition>>,
     defs: &mut BTreeMap<String, String>,
     query: &str,
     mutation: &mut String,
@@ -18,11 +28,27 @@ pub(super) fn definitions(
     let mut primary = BTreeMap::new();
     for table in tables {
         let t = &table.name;
+        let object = &objects[t];
+        let pos = object.pos;
+        let key_pos = object
+            .node
+            .directives
+            .iter()
+            .find(|d| d.node.name.node == "primary_key")
+            .map_or(pos, |d| d.pos);
         let columns = &fields[t];
         let entries = table
             .primary_key
             .as_ref()
-            .map(|key| key_entries(&key.columns, columns))
+            .map(|key| {
+                if !valid_enum_name(&key.constraint) {
+                    return Err(error(
+                        key_pos,
+                        "primary key constraint must be a GraphQL enum value name; set @primary_key(constraint: ...)",
+                    ));
+                }
+                key_entries(&key.columns, columns, key_pos)
+            })
             .transpose()?;
         if let Some(entries) = &entries {
             let name = format!("{t}_by_pk");
@@ -30,15 +56,19 @@ pub(super) fn definitions(
             if q.lines().any(|line| {
                 line.trim_start().starts_with(&format!("{name}("))
                     || line.trim_start().starts_with(&format!("{name}:"))
-            }) {
+            }) || primary.insert(name.clone(), t.clone()).is_some()
+            {
                 return Err(error(
-                    Pos::default(),
+                    key_pos,
                     "primary key root collides with a declared field",
                 ));
             }
-            let end = q.rfind('}').unwrap();
-            q.insert_str(end, &format!("  {name}({}): {t}\n", entries.join(", ")));
-            primary.insert(name, t.clone());
+            let field = format!("  {name}({}): {t}\n", entries.join(", "));
+            if let Some(end) = q.rfind('}') {
+                q.insert_str(end, &field);
+            } else {
+                *q = format!("type {query} {{\n{field}}}\n");
+            }
         }
         if table.read_only {
             continue;
@@ -57,7 +87,7 @@ pub(super) fn definitions(
                 } else {
                     format!("input {t}_{suffix} {{\n{entries}}}\n")
                 },
-                Pos::default(),
+                pos,
             )?;
         }
         insert(
@@ -66,14 +96,14 @@ pub(super) fn definitions(
             format!(
                 "type {t}_mutation_response {{\n  affected_rows: Int!\n  returning: [{t}!]!\n}}\n"
             ),
-            Pos::default(),
+            pos,
         )?;
         let conflict_arg = if let Some(key) = &table.primary_key {
             insert(
                 defs,
                 format!("{t}_constraint"),
                 format!("enum {t}_constraint {{ {} }}\n", key.constraint),
-                Pos::default(),
+                key_pos,
             )?;
             insert(
                 defs,
@@ -86,7 +116,7 @@ pub(super) fn definitions(
                         .collect::<Vec<_>>()
                         .join(" ")
                 ),
-                Pos::default(),
+                pos,
             )?;
             insert(
                 defs,
@@ -94,13 +124,22 @@ pub(super) fn definitions(
                 format!(
                     "input {t}_on_conflict {{ constraint: {t}_constraint! update_columns: [{t}_update_column!]! where: {t}_bool_exp }}\n"
                 ),
-                Pos::default(),
+                pos,
             )?;
             format!(", on_conflict: {t}_on_conflict")
         } else {
             String::new()
         };
-        let mut add = |name: String, kind, single, by_key, args: String| {
+        let mut add = |name: String, kind, single, by_key, args: String| -> Result<(), Error> {
+            if roots
+                .insert(name.clone(), (t.clone(), kind, single, by_key))
+                .is_some()
+            {
+                return Err(error(
+                    pos,
+                    format!("generated mutation root {name} collides with another field"),
+                ));
+            }
             mutation.push_str(&format!(
                 "  {name}({args}): {}\n",
                 if single {
@@ -109,7 +148,7 @@ pub(super) fn definitions(
                     format!("{t}_mutation_response")
                 }
             ));
-            roots.insert(name, (t.clone(), kind, single, by_key));
+            Ok(())
         };
         add(
             format!("insert_{t}"),
@@ -117,34 +156,34 @@ pub(super) fn definitions(
             false,
             false,
             format!("objects: [{t}_insert_input!]!{conflict_arg}"),
-        );
+        )?;
         add(
             format!("insert_{t}_one"),
             WriteKind::Insert,
             true,
             false,
             format!("object: {t}_insert_input!{conflict_arg}"),
-        );
+        )?;
         add(
             format!("update_{t}"),
             WriteKind::Update,
             false,
             false,
             format!("where: {t}_bool_exp!, _set: {t}_set_input, _inc: {t}_inc_input"),
-        );
+        )?;
         add(
             format!("delete_{t}"),
             WriteKind::Delete,
             false,
             false,
             format!("where: {t}_bool_exp!"),
-        );
+        )?;
         if let Some(entries) = entries {
             insert(
                 defs,
                 format!("{t}_pk_columns_input"),
                 format!("input {t}_pk_columns_input {{ {} }}\n", entries.join(" ")),
-                Pos::default(),
+                key_pos,
             )?;
             add(
                 format!("update_{t}_by_pk"),
@@ -154,26 +193,30 @@ pub(super) fn definitions(
                 format!(
                     "pk_columns: {t}_pk_columns_input!, _set: {t}_set_input, _inc: {t}_inc_input"
                 ),
-            );
+            )?;
             add(
                 format!("delete_{t}_by_pk"),
                 WriteKind::Delete,
                 true,
                 true,
                 entries.join(", "),
-            );
+            )?;
         }
     }
     Ok((roots, primary))
 }
 
-fn key_entries(keys: &[String], columns: &[(String, String)]) -> Result<Vec<String>, Error> {
+fn key_entries(
+    keys: &[String],
+    columns: &[(String, String)],
+    pos: Pos,
+) -> Result<Vec<String>, Error> {
     if keys.is_empty()
         || keys.iter().collect::<BTreeSet<_>>().len() != keys.len()
         || keys.iter().any(|f| !columns.iter().any(|(c, _)| c == f))
     {
         return Err(error(
-            Pos::default(),
+            pos,
             "primary key columns must be distinct scalar fields",
         ));
     }
