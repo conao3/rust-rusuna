@@ -8,11 +8,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     leanfran = {
-      url = "github:conao3/lean-leanfran/a59b4f483e1bf7053f8391d978d5236a841c6939";
+      url = "github:conao3/lean-leanfran";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     leankeel = {
-      url = "github:conao3/rust-leankeel/a5815bf6a1432902444e14514e26b9421ea0a1f0";
+      url = "github:conao3/rust-leankeel";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
