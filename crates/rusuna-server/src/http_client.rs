@@ -5,7 +5,10 @@
 //! and REST and SOAP data sources.
 
 use bytes::Bytes;
-use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+use http::header::{
+    AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue,
+    PROXY_AUTHORIZATION, TRANSFER_ENCODING, USER_AGENT,
+};
 use http::{Method, Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -28,7 +31,7 @@ pub struct Limits {
 pub enum Error {
     #[cfg(feature = "graphql")]
     Timeout,
-    TooLarge,
+    TooLarge(StatusCode),
     InvalidHeader,
     Connection(String),
 }
@@ -38,13 +41,38 @@ impl fmt::Display for Error {
         match self {
             #[cfg(feature = "graphql")]
             Self::Timeout => f.write_str("the HTTP request timed out"),
-            Self::TooLarge => f.write_str("the HTTP response exceeded the body limit"),
+            Self::TooLarge(_) => f.write_str("the HTTP response exceeded the body limit"),
             Self::InvalidHeader => {
                 f.write_str("an HTTP header contains a carriage return or newline")
             }
             Self::Connection(error) => f.write_str(error),
         }
     }
+}
+
+pub(crate) fn is_single_value_header(name: &HeaderName) -> bool {
+    matches!(
+        name,
+        &CONTENT_TYPE | &HOST | &AUTHORIZATION | &PROXY_AUTHORIZATION | &USER_AGENT
+    )
+}
+
+pub(crate) fn json_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut request_headers = HeaderMap::new();
+    for (name, value) in headers {
+        if matches!(name, &CONTENT_LENGTH | &TRANSFER_ENCODING) {
+            continue;
+        }
+        if is_single_value_header(name) {
+            request_headers.insert(name.clone(), value.clone());
+        } else {
+            request_headers.append(name.clone(), value.clone());
+        }
+    }
+    request_headers
+        .entry(CONTENT_TYPE)
+        .or_insert_with(|| HeaderValue::from_static("application/json"));
+    request_headers
 }
 
 impl std::error::Error for Error {}
@@ -79,25 +107,21 @@ impl Client {
         Self(HyperClient::builder(TokioExecutor::new()).build(connector))
     }
 
-    /// Sends `body` as `POST` with `content-type: application/json` and `headers`, and
-    /// reads the whole response.
+    /// Sends `body` as `POST` with `content-type: application/json` (unless `headers` sets
+    /// `content-type`) and reads up to `max_body_bytes` of the response.
     pub async fn post_json(
         &self,
         uri: &Uri,
         headers: &HeaderMap,
         body: impl Into<Bytes>,
+        max_body_bytes: usize,
     ) -> Result<Response, Error> {
-        let mut request_headers = HeaderMap::new();
-        request_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        for (name, value) in headers {
-            request_headers.append(name.clone(), value.clone());
-        }
         self.send(
             Method::POST,
             uri,
-            request_headers,
+            json_headers(headers),
             Some(body.into()),
-            usize::MAX,
+            max_body_bytes,
         )
         .await
     }
@@ -150,7 +174,7 @@ impl Client {
             .await
             .map_err(|error| {
                 if error.is::<LengthLimitError>() {
-                    Error::TooLarge
+                    Error::TooLarge(parts.status)
                 } else {
                     Error::Connection(error.to_string())
                 }
@@ -161,5 +185,52 @@ impl Client {
             headers: parts.headers,
             body,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_headers_keeps_one_content_type_and_strips_framing_headers() {
+        let mut custom = HeaderMap::new();
+        assert_eq!(
+            json_headers(&custom)
+                .get_all(CONTENT_TYPE)
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![&HeaderValue::from_static("application/json")]
+        );
+
+        custom.append(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/cloudevents+json"),
+        );
+        custom.append(AUTHORIZATION, HeaderValue::from_static("Bearer first"));
+        custom.append(AUTHORIZATION, HeaderValue::from_static("Bearer second"));
+        custom.append(HOST, HeaderValue::from_static("first.example"));
+        custom.append(HOST, HeaderValue::from_static("second.example"));
+        custom.append(CONTENT_LENGTH, HeaderValue::from_static("9999"));
+        custom.append(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        custom.append("x-multi", HeaderValue::from_static("one"));
+        custom.append("x-multi", HeaderValue::from_static("two"));
+
+        let built = json_headers(&custom);
+        assert_eq!(
+            built.get_all(CONTENT_TYPE).iter().collect::<Vec<_>>(),
+            vec![&HeaderValue::from_static("application/cloudevents+json")]
+        );
+        assert_eq!(
+            built.get_all(AUTHORIZATION).iter().collect::<Vec<_>>(),
+            vec![&HeaderValue::from_static("Bearer second")]
+        );
+        assert_eq!(
+            built.get_all(HOST).iter().collect::<Vec<_>>(),
+            vec![&HeaderValue::from_static("second.example")]
+        );
+        assert!(!built.contains_key(CONTENT_LENGTH));
+        assert!(!built.contains_key(TRANSFER_ENCODING));
+        assert_eq!(built.get_all("x-multi").iter().count(), 2);
     }
 }

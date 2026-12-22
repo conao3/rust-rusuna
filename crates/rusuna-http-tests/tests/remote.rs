@@ -152,9 +152,12 @@ fn weather_schema(weather: &Weather) -> Schema {
                     FieldFuture::new(async move {
                         let name = ctx.args.try_get("name")?.string()?.to_string();
                         let headers = ctx.data::<HeaderMap>()?;
-                        Ok(headers
-                            .get(&name)
-                            .map(|v| GraphQLValue::from(v.to_str().unwrap().to_string())))
+                        let values: Vec<_> = headers
+                            .get_all(&name)
+                            .iter()
+                            .map(|v| v.to_str().unwrap())
+                            .collect();
+                        Ok((!values.is_empty()).then(|| GraphQLValue::from(values.join(", "))))
                     })
                 })
                 .argument(InputValue::new("name", TypeRef::named_nn(TypeRef::STRING))),
@@ -459,6 +462,10 @@ async fn remote_schemas_forward_headers_and_report_errors() {
     let headed = remote(address, &schema)
         .header("x-api-key", "secret")
         .unwrap()
+        .header("authorization", "Bearer fixed")
+        .unwrap()
+        .forward_header("authorization")
+        .unwrap()
         .forward_header("x-request-id")
         .unwrap();
     let closed = TcpSocket::new_v4().unwrap();
@@ -497,15 +504,16 @@ async fn remote_schemas_forward_headers_and_report_errors() {
     let response = post(
         rusuna,
         &[
+            ("authorization", "Bearer client".into()),
             ("x-request-id", "request-7".into()),
             ("x-other", "kept".into()),
         ],
-        &json!({"query": "{ key: header(name: \"x-api-key\") id: header(name: \"x-request-id\") other: header(name: \"x-other\") }"}),
+        &json!({"query": "{ key: header(name: \"x-api-key\") auth: header(name: \"authorization\") id: header(name: \"x-request-id\") other: header(name: \"x-other\") }"}),
     )
     .await;
     assert_eq!(
         response,
-        json!({"data": {"key": "secret", "id": "request-7", "other": null}})
+        json!({"data": {"key": "secret", "auth": "Bearer fixed", "id": "request-7", "other": null}})
     );
 
     let response = post(
@@ -543,6 +551,39 @@ async fn remote_schemas_forward_headers_and_report_errors() {
     assert!(
         introspection.to_string().contains("failed"),
         "{introspection}"
+    );
+
+    let huge_address = listen(axum::Router::new().route(
+        "/graphql",
+        axum::routing::post(|| async { vec![b'a'; 16 * 1024 * 1024 + 1024] }),
+    ))
+    .await;
+    let huge_url = format!("http://{huge_address}/graphql");
+    let huge_introspect = RemoteSchema::new("huge", &huge_url)
+        .unwrap()
+        .introspect()
+        .await
+        .unwrap_err();
+    assert!(
+        huge_introspect.to_string().contains("body limit"),
+        "{huge_introspect}"
+    );
+    let huge = RemoteSchema::new("huge", &huge_url)
+        .unwrap()
+        .sdl("type Query { huge: String }");
+    let huge_server = serve_rusuna(role_schemas(&pool, &[huge]).unwrap()).await;
+    let response = post(huge_server, &[], &json!({"query": "{ huge }"})).await;
+    assert_eq!(response["data"]["huge"], Json::Null);
+    assert_eq!(
+        response["errors"][0]["extensions"]["code"],
+        "remote-schema-error"
+    );
+    assert!(
+        response["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("body limit"),
+        "{response}"
     );
 }
 

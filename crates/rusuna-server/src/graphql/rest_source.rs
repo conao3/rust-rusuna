@@ -366,7 +366,7 @@ impl RestSource {
             }
             return match response {
                 Err(HttpError::Timeout) => Upstream::Failed("timeout"),
-                Err(HttpError::TooLarge) => Upstream::Failed("too-large"),
+                Err(HttpError::TooLarge(_)) => Upstream::Failed("too-large"),
                 Err(HttpError::InvalidHeader) => Upstream::InvalidHeader,
                 Err(_) => Upstream::Failed("connection"),
                 Ok(response) if !response.status.is_success() => Upstream::Http {

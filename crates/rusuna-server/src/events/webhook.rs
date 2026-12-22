@@ -10,10 +10,23 @@ use super::Error;
 ///
 /// A response with a 2xx status is a successful delivery; any other status, a connection
 /// error or the trigger's timeout is a failed attempt.
-#[derive(Debug, Clone)]
+const WEBHOOK_MAX_BODY_BYTES: usize = 256 * 1024;
+
+#[derive(Clone)]
 pub struct Webhook {
     pub(crate) url: Uri,
     pub(crate) headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+impl std::fmt::Debug for Webhook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let header_names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        formatter
+            .debug_struct("Webhook")
+            .field("url", &self.url)
+            .field("headers", &header_names)
+            .finish()
+    }
 }
 
 impl Webhook {
@@ -42,7 +55,11 @@ impl Webhook {
         ))
     }
 
-    pub fn header_value(mut self, name: HeaderName, value: HeaderValue) -> Self {
+    pub fn header_value(mut self, name: HeaderName, mut value: HeaderValue) -> Self {
+        value.set_sensitive(true);
+        if crate::http_client::is_single_value_header(&name) {
+            self.headers.retain(|(existing, _)| existing != &name);
+        }
         self.headers.push((name, value));
         self
     }
@@ -68,12 +85,27 @@ impl Client {
         }
         match self
             .0
-            .post_json(&webhook.url, &headers, body.to_string())
+            .post_json(
+                &webhook.url,
+                &headers,
+                body.to_string(),
+                WEBHOOK_MAX_BODY_BYTES,
+            )
             .await
         {
             Ok(response) if response.status.is_success() => Response {
                 status: Some(response.status.as_u16()),
                 error: None,
+            },
+            Err(crate::http_client::Error::TooLarge(status)) if status.is_success() => Response {
+                status: Some(status.as_u16()),
+                error: None,
+            },
+            Err(crate::http_client::Error::TooLarge(status)) => Response {
+                status: Some(status.as_u16()),
+                error: Some(format!(
+                    "the webhook answered {status}: the HTTP response exceeded the body limit"
+                )),
             },
             Ok(response) => Response {
                 status: Some(response.status.as_u16()),
@@ -109,5 +141,23 @@ mod tests {
         assert!(webhook.clone().header("x-secret", "value").is_ok());
         assert!(webhook.clone().header("bad name", "value").is_err());
         assert!(webhook.header("x-secret", "line\nbreak").is_err());
+    }
+
+    #[test]
+    fn webhook_debug_redacts_secret_header_values() {
+        let webhook = Webhook::new("https://example.com/hook")
+            .unwrap()
+            .header("authorization", "Bearer super-secret-token")
+            .unwrap()
+            .header_value(
+                HeaderName::from_static("x-api-key"),
+                HeaderValue::from_static("raw-secret-key"),
+            );
+        let debug = format!("{webhook:?}");
+        assert!(!debug.contains("super-secret-token"), "{debug}");
+        assert!(!debug.contains("raw-secret-key"), "{debug}");
+        assert!(debug.contains("authorization"), "{debug}");
+        assert!(debug.contains("x-api-key"), "{debug}");
+        assert!(webhook.headers.iter().all(|(_, v)| v.is_sensitive()));
     }
 }

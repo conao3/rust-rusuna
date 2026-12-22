@@ -10,6 +10,7 @@ use std::time::Duration;
 
 /// The time a remote schema has to answer, unless [`RemoteSchema::timeout`] sets another.
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(60);
+const REMOTE_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 const INTROSPECTION: &str = "query IntrospectionQuery { __schema { queryType { name } mutationType { name } subscriptionType { name } types { kind name description fields(includeDeprecated: true) { name description args { name description type { ...TypeRef } defaultValue } type { ...TypeRef } } inputFields { name description type { ...TypeRef } defaultValue } enumValues(includeDeprecated: true) { name description } possibleTypes { name } } } } fragment TypeRef on __Type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } }";
 
@@ -78,9 +79,10 @@ impl RemoteSchema {
     pub fn header(mut self, name: &str, value: &str) -> Result<Self, Error> {
         let header = HeaderName::from_bytes(name.as_bytes())
             .map_err(|e| self.invalid(format!("invalid header {name}: {e}")))?;
-        let value = HeaderValue::from_str(value)
+        let mut value = HeaderValue::from_str(value)
             .map_err(|e| self.invalid(format!("invalid header {name}: {e}")))?;
-        self.headers.append(header, value);
+        value.set_sensitive(true);
+        self.headers.insert(header, value);
         Ok(self)
     }
 
@@ -88,7 +90,9 @@ impl RemoteSchema {
     pub fn forward_header(mut self, name: &str) -> Result<Self, Error> {
         let header = HeaderName::from_bytes(name.as_bytes())
             .map_err(|e| self.invalid(format!("invalid header {name}: {e}")))?;
-        self.forward.push(header);
+        if !self.forward.contains(&header) {
+            self.forward.push(header);
+        }
         Ok(self)
     }
 
@@ -131,7 +135,7 @@ impl RemoteSchema {
         let body = serde_json::json!({ "query": INTROSPECTION }).to_string();
         let response = tokio::time::timeout(
             self.timeout,
-            client.post_json(&self.url, &self.headers, body),
+            client.post_json(&self.url, &self.headers, body, REMOTE_MAX_BODY_BYTES),
         )
         .await
         .map_err(|_| self.invalid("the introspection request timed out".into()))?
@@ -859,6 +863,20 @@ fn graphql_error(errors: Vec<Json>) -> async_graphql::Error {
 }
 
 impl Remote {
+    fn request_headers(&self, client: Option<&ClientHeaders>) -> HeaderMap {
+        let mut headers = self.headers.clone();
+        if let Some(ClientHeaders(client)) = client {
+            for name in &self.forward {
+                if !headers.contains_key(name) {
+                    for value in client.get_all(name) {
+                        headers.append(name.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        headers
+    }
+
     fn document(&self) -> Document<'_> {
         Document {
             catalog: &self.catalog,
@@ -879,17 +897,11 @@ impl Remote {
     ) -> async_graphql::Result<Reply> {
         let (query, variables) = document.finish(keyword);
         let body = serde_json::json!({ "query": query, "variables": variables });
-        let mut headers = self.headers.clone();
-        if let Ok(ClientHeaders(client)) = ctx.data::<ClientHeaders>() {
-            for name in &self.forward {
-                for value in client.get_all(name) {
-                    headers.append(name.clone(), value.clone());
-                }
-            }
-        }
+        let headers = self.request_headers(ctx.data::<ClientHeaders>().ok());
         let response = tokio::time::timeout(
             self.timeout,
-            self.client.post_json(&self.url, &headers, body.to_string()),
+            self.client
+                .post_json(&self.url, &headers, body.to_string(), REMOTE_MAX_BODY_BYTES),
         )
         .await
         .map_err(|_| remote_error(self, format!("did not answer in {:?}", self.timeout)))?
@@ -973,4 +985,21 @@ async fn forward(
             request(remote, operation, target, parent, ctx).await
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_schema_redacts_fixed_headers_in_debug() {
+        let remote = RemoteSchema::new("crm", "https://example.com/graphql")
+            .unwrap()
+            .header("authorization", "Bearer top-secret")
+            .unwrap()
+            .forward_header("authorization")
+            .unwrap();
+        let debug = format!("{remote:?}");
+        assert!(!debug.contains("top-secret"), "{debug}");
+    }
 }

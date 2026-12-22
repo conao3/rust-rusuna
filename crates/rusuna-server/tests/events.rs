@@ -1075,3 +1075,96 @@ async fn workers_reject_incomplete_definitions() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn webhooks_bound_response_bodies_and_deduplicate_content_type() {
+    let content_types: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = {
+        let content_types = content_types.clone();
+        let calls = calls.clone();
+        axum::Router::new().route(
+            "/hook",
+            axum::routing::post(move |headers: axum::http::HeaderMap| {
+                let content_types = content_types.clone();
+                let calls = calls.clone();
+                async move {
+                    let values: Vec<String> = headers
+                        .get_all(axum::http::header::CONTENT_TYPE)
+                        .iter()
+                        .map(|v| v.to_str().unwrap().to_string())
+                        .collect();
+                    content_types.lock().unwrap().push(values);
+                    let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let huge = vec![b'x'; 512 * 1024];
+                    if n == 0 {
+                        (axum::http::StatusCode::BAD_GATEWAY, huge)
+                    } else {
+                        (axum::http::StatusCode::OK, huge)
+                    }
+                }
+            }),
+        )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let events = Events::new()
+        .trigger(EventTrigger::new("ev_huge_hook", "ev_article").operations([Operation::Insert]))
+        .webhook(
+            "ev_huge_hook",
+            Retry {
+                max_retries: 1,
+                interval: Duration::from_millis(50),
+                timeout: Duration::from_secs(10),
+            },
+            Webhook::new(&format!("http://{address}/hook"))
+                .unwrap()
+                .header("content-type", "application/cloudevents+json")
+                .unwrap(),
+        );
+    let pool = database("rusuna_events_huge_webhook", &events, ARTICLE).await;
+    let worker = start(&events, &pool, fast(), None);
+    sqlx::query("INSERT INTO ev_article VALUES (1, 'huge', 'x')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    until("huge webhook delivery", || async {
+        scalar(
+            &pool,
+            "SELECT count(*) FROM rusuna.event_log WHERE status = 'delivered'",
+        )
+        .await
+            == 1
+    })
+    .await;
+    worker.stop().await;
+    server.abort();
+
+    let recorded = content_types.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            vec!["application/cloudevents+json".to_string()],
+            vec!["application/cloudevents+json".to_string()],
+        ]
+    );
+    let invocations: Vec<(Option<i32>, bool, Option<String>)> = sqlx::query_as(
+        "SELECT status, succeeded, error FROM rusuna.event_invocation ORDER BY attempt",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(invocations.len(), 2);
+    assert_eq!(invocations[0].0, Some(502));
+    assert!(!invocations[0].1);
+    assert!(
+        invocations[0]
+            .2
+            .as_deref()
+            .unwrap_or_default()
+            .contains("body limit"),
+        "{invocations:?}"
+    );
+    assert_eq!(invocations[1], (Some(200), true, None));
+}
