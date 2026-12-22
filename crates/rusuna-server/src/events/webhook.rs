@@ -6,12 +6,12 @@ use serde_json::Value as Json;
 
 use super::Error;
 
+const WEBHOOK_MAX_BODY_BYTES: usize = 256 * 1024;
+
 /// An HTTP endpoint that receives events as `POST` requests with a JSON body.
 ///
 /// A response with a 2xx status is a successful delivery; any other status, a connection
 /// error or the trigger's timeout is a failed attempt.
-const WEBHOOK_MAX_BODY_BYTES: usize = 256 * 1024;
-
 #[derive(Clone)]
 pub struct Webhook {
     pub(crate) url: Uri,
