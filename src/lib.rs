@@ -609,7 +609,7 @@ impl fmt::Display for Error {
                 )
             }
             Self::SoapField { field } => {
-                write!(f, "SOAP field {field} must be executed by an HTTP adapter")
+                write!(f, "the SOAP root field `{field}` has no SQL statement")
             }
             Self::RestField { field } => {
                 write!(f, "the REST root field `{field}` has no SQL statement")
@@ -701,6 +701,9 @@ pub struct Schema {
     writes: model::WriteCatalog,
     read_only: std::collections::BTreeSet<String>,
     document: Option<graphql::DocumentSchema>,
+    role_documents: std::sync::Arc<
+        std::sync::RwLock<BTreeMap<String, std::sync::Arc<graphql::DocumentSchema>>>,
+    >,
     rest: RestCatalog,
 }
 
@@ -745,6 +748,7 @@ impl Schema {
                 .map(|t| t.name.clone())
                 .collect(),
             document: None,
+            role_documents: std::sync::Arc::default(),
             rest: RestCatalog::default(),
             model: model::Schema {
                 permissions,

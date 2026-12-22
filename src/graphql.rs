@@ -36,15 +36,32 @@ impl Schema {
         schema::load(sdl)
     }
 
-    pub fn expanded_sdl(&self, role: &str) -> Result<String, Error> {
-        Ok(schema::for_role(
+    fn role_document(&self, role: &str) -> Result<std::sync::Arc<DocumentSchema>, Error> {
+        if let Some(cached) = self
+            .role_documents
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(role)
+            .cloned()
+        {
+            return Ok(cached);
+        }
+        let built = std::sync::Arc::new(schema::for_role(
             self.document()?,
             &self.model,
             &self.writes,
             &self.rest,
             role,
-        )
-        .sdl)
+        ));
+        self.role_documents
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(role.to_string(), built.clone());
+        Ok(built)
+    }
+
+    pub fn expanded_sdl(&self, role: &str) -> Result<String, Error> {
+        Ok(self.role_document(role)?.sdl.clone())
     }
 
     pub fn parse_query(
@@ -65,13 +82,7 @@ impl Schema {
             );
         }
         query::parse(
-            &schema::for_role(
-                self.document()?,
-                &self.model,
-                &self.writes,
-                &self.rest,
-                role,
-            ),
+            &self.role_document(role)?,
             &self.rest,
             query,
             variables,

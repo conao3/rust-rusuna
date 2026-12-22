@@ -89,7 +89,14 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Schema(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 #[cfg(feature = "postgres")]
 struct Extra {
@@ -1311,5 +1318,18 @@ impl Extension for ExecutionExtension {
             }
         }
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[test]
+    fn schema_error_exposes_source() {
+        let schema_error = rusuna::Schema::from_sdl("type Query {").unwrap_err();
+        let error = Error::Schema(schema_error);
+        assert!(error.source().is_some());
     }
 }

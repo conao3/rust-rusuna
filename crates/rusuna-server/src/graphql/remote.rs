@@ -162,14 +162,27 @@ impl RemoteSchema {
     }
 }
 
+fn valid_graphql_name(name: &str) -> Result<String, String> {
+    let mut chars = name.chars();
+    let ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if ok {
+        Ok(name.to_string())
+    } else {
+        Err(format!("the introspection contains invalid GraphQL name {name:?}"))
+    }
+}
+
 fn type_text(ty: &Json) -> Result<String, String> {
     match ty["kind"].as_str() {
         Some("NON_NULL") => Ok(format!("{}!", type_text(&ty["ofType"])?)),
         Some("LIST") => Ok(format!("[{}]", type_text(&ty["ofType"])?)),
         Some(_) => ty["name"]
             .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| "a named type has no name".to_string()),
+            .ok_or_else(|| "a named type has no name".to_string())
+            .and_then(valid_graphql_name),
         None => Err("the introspection has an incomplete type reference".into()),
     }
 }
@@ -188,14 +201,21 @@ fn input_values(values: &Json) -> Result<Vec<String>, String> {
         .unwrap_or_default()
         .iter()
         .map(|value| {
-            let default = value["defaultValue"]
+            let name = value["name"]
                 .as_str()
-                .map(|d| format!(" = {d}"))
-                .unwrap_or_default();
+                .ok_or_else(|| "an input value has no name".to_string())
+                .and_then(valid_graphql_name)?;
+            let default = match value["defaultValue"].as_str() {
+                Some(d) => {
+                    async_graphql::parser::parse_const_value(d)
+                        .map_err(|e| format!("invalid defaultValue for {name}: {e}"))?;
+                    format!(" = {d}")
+                }
+                None => String::new(),
+            };
             Ok(format!(
-                "{}{}: {}{default}",
+                "{}{name}: {}{default}",
                 description(&value["description"]),
-                value["name"].as_str().unwrap_or_default(),
                 type_text(&value["type"])?
             ))
         })
