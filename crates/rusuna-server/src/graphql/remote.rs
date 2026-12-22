@@ -171,7 +171,9 @@ fn valid_graphql_name(name: &str) -> Result<String, String> {
     if ok {
         Ok(name.to_string())
     } else {
-        Err(format!("the introspection contains invalid GraphQL name {name:?}"))
+        Err(format!(
+            "the introspection contains invalid GraphQL name {name:?}"
+        ))
     }
 }
 
@@ -194,6 +196,45 @@ fn description(value: &Json) -> String {
         .unwrap_or_default()
 }
 
+fn valid_default_value(name: &str, raw: &str) -> Result<String, String> {
+    if raw.trim().is_empty() {
+        return Err(format!("invalid defaultValue for {name}: empty value"));
+    }
+    let document = async_graphql::parser::parse_schema(format!("input _V {{ _: Int = {raw} }}"))
+        .map_err(|e| format!("invalid defaultValue for {name}: {e}"))?;
+    if document.definitions.len() != 1 {
+        return Err(format!(
+            "invalid defaultValue for {name}: unexpected definitions"
+        ));
+    }
+    let TypeSystemDefinition::Type(ty) = &document.definitions[0] else {
+        return Err(format!(
+            "invalid defaultValue for {name}: unexpected definition"
+        ));
+    };
+    let TypeKind::InputObject(input) = &ty.node.kind else {
+        return Err(format!(
+            "invalid defaultValue for {name}: unexpected type kind"
+        ));
+    };
+    if !ty.node.directives.is_empty() || input.fields.len() != 1 {
+        return Err(format!(
+            "invalid defaultValue for {name}: unexpected tokens"
+        ));
+    }
+    let field = &input.fields[0].node;
+    if !field.directives.is_empty() {
+        return Err(format!(
+            "invalid defaultValue for {name}: unexpected directives"
+        ));
+    }
+    let value = field
+        .default_value
+        .as_ref()
+        .ok_or_else(|| format!("invalid defaultValue for {name}: missing value"))?;
+    Ok(value.node.to_string())
+}
+
 fn input_values(values: &Json) -> Result<Vec<String>, String> {
     values
         .as_array()
@@ -206,11 +247,7 @@ fn input_values(values: &Json) -> Result<Vec<String>, String> {
                 .ok_or_else(|| "an input value has no name".to_string())
                 .and_then(valid_graphql_name)?;
             let default = match value["defaultValue"].as_str() {
-                Some(d) => {
-                    async_graphql::parser::parse_const_value(d)
-                        .map_err(|e| format!("invalid defaultValue for {name}: {e}"))?;
-                    format!(" = {d}")
-                }
+                Some(d) => format!(" = {}", valid_default_value(&name, d)?),
                 None => String::new(),
             };
             Ok(format!(
@@ -223,13 +260,18 @@ fn input_values(values: &Json) -> Result<Vec<String>, String> {
 }
 
 fn introspection_sdl(schema: &Json) -> Result<String, String> {
-    let root = |key: &str| schema[key]["name"].as_str().map(str::to_string);
-    let query = root("queryType").ok_or("the introspection has no query type")?;
+    let root = |key: &str| {
+        schema[key]["name"]
+            .as_str()
+            .map(valid_graphql_name)
+            .transpose()
+    };
+    let query = root("queryType")?.ok_or("the introspection has no query type")?;
     let mut sdl = format!("schema {{ query: {query}");
-    if let Some(mutation) = root("mutationType") {
+    if let Some(mutation) = root("mutationType")? {
         sdl.push_str(&format!(" mutation: {mutation}"));
     }
-    if let Some(subscription) = root("subscriptionType") {
+    if let Some(subscription) = root("subscriptionType")? {
         sdl.push_str(&format!(" subscription: {subscription}"));
     }
     sdl.push_str(" }\n");
@@ -237,10 +279,13 @@ fn introspection_sdl(schema: &Json) -> Result<String, String> {
         .as_array()
         .ok_or("the introspection has no types")?
     {
-        let name = ty["name"].as_str().unwrap_or_default();
-        if name.starts_with("__") || BUILTIN_SCALARS.contains(&name) {
+        let raw_name = ty["name"]
+            .as_str()
+            .ok_or("a type in the introspection has no name")?;
+        if raw_name.starts_with("__") || BUILTIN_SCALARS.contains(&raw_name) {
             continue;
         }
+        let name = valid_graphql_name(raw_name)?;
         let described = description(&ty["description"]);
         let body = |entries: Vec<String>| {
             if entries.is_empty() {
@@ -258,6 +303,10 @@ fn introspection_sdl(schema: &Json) -> Result<String, String> {
                     .unwrap_or_default()
                     .iter()
                     .map(|field| {
+                        let field_name = field["name"]
+                            .as_str()
+                            .ok_or_else(|| "a field in the introspection has no name".to_string())
+                            .and_then(valid_graphql_name)?;
                         let args = input_values(&field["args"])?;
                         let args = if args.is_empty() {
                             String::new()
@@ -265,9 +314,8 @@ fn introspection_sdl(schema: &Json) -> Result<String, String> {
                             format!("({})", args.join(", "))
                         };
                         Ok(format!(
-                            "{}{}{args}: {}",
+                            "{}{field_name}{args}: {}",
                             description(&field["description"]),
-                            field["name"].as_str().unwrap_or_default(),
                             type_text(&field["type"])?
                         ))
                     })
@@ -286,8 +334,13 @@ fn introspection_sdl(schema: &Json) -> Result<String, String> {
                     .map(Vec::as_slice)
                     .unwrap_or_default()
                     .iter()
-                    .filter_map(|t| t["name"].as_str())
-                    .collect::<Vec<_>>()
+                    .map(|t| {
+                        t["name"]
+                            .as_str()
+                            .ok_or_else(|| "a union member has no name".to_string())
+                            .and_then(valid_graphql_name)
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
                     .join(" | ")
             ),
             Some("ENUM") => format!(
@@ -298,12 +351,14 @@ fn introspection_sdl(schema: &Json) -> Result<String, String> {
                         .map(Vec::as_slice)
                         .unwrap_or_default()
                         .iter()
-                        .map(|v| format!(
-                            "{}{}",
-                            description(&v["description"]),
-                            v["name"].as_str().unwrap_or_default()
-                        ))
-                        .collect()
+                        .map(|v| {
+                            let value_name = v["name"]
+                                .as_str()
+                                .ok_or_else(|| "an enum value has no name".to_string())
+                                .and_then(valid_graphql_name)?;
+                            Ok(format!("{}{value_name}", description(&v["description"])))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?
                 )
             ),
             Some("INPUT_OBJECT") => {
@@ -1021,5 +1076,92 @@ mod tests {
             .unwrap();
         let debug = format!("{remote:?}");
         assert!(!debug.contains("top-secret"), "{debug}");
+    }
+
+    #[test]
+    fn introspection_sdl_validates_const_defaults_and_names() {
+        let valid = serde_json::json!({
+            "queryType": { "name": "Query" },
+            "types": [
+                {
+                    "kind": "ENUM",
+                    "name": "Mode",
+                    "enumValues": [{ "name": "FAST" }, { "name": "SAFE" }]
+                },
+                {
+                    "kind": "INPUT_OBJECT",
+                    "name": "Filter",
+                    "inputFields": [
+                        {
+                            "name": "limit",
+                            "type": { "kind": "SCALAR", "name": "Int" },
+                            "defaultValue": "10"
+                        },
+                        {
+                            "name": "tags",
+                            "type": { "kind": "LIST", "ofType": { "kind": "SCALAR", "name": "String" } },
+                            "defaultValue": "[\"a\", \"b\"]"
+                        },
+                        {
+                            "name": "mode",
+                            "type": { "kind": "ENUM", "name": "Mode" },
+                            "defaultValue": "FAST"
+                        }
+                    ]
+                },
+                {
+                    "kind": "OBJECT",
+                    "name": "Query",
+                    "fields": [
+                        {
+                            "name": "search",
+                            "args": [
+                                {
+                                    "name": "filter",
+                                    "type": { "kind": "INPUT_OBJECT", "name": "Filter" },
+                                    "defaultValue": "{ limit: 5, tags: [\"x\"], mode: SAFE }"
+                                }
+                            ],
+                            "type": { "kind": "SCALAR", "name": "String" }
+                        }
+                    ]
+                }
+            ]
+        });
+        let sdl = introspection_sdl(&valid).unwrap();
+        async_graphql::parser::parse_schema(&sdl).unwrap();
+
+        for bad_default in [
+            "",
+            "[",
+            "$variable",
+            "1 @deprecated",
+            "1, injected: Int",
+            "1 } type Injected { x: Int",
+        ] {
+            let mut broken = valid.clone();
+            broken["types"][1]["inputFields"][0]["defaultValue"] = Json::String(bad_default.into());
+            let err = introspection_sdl(&broken).unwrap_err();
+            assert!(
+                err.contains("invalid defaultValue for limit"),
+                "{bad_default:?}: {err}"
+            );
+        }
+
+        let mut bad_root = valid.clone();
+        bad_root["queryType"]["name"] = Json::String("Query } type Evil { x: Int".into());
+        assert!(introspection_sdl(&bad_root).is_err());
+
+        let mut bad_type = valid.clone();
+        bad_type["types"][2]["name"] = Json::String("Query-Bad".into());
+        assert!(introspection_sdl(&bad_type).is_err());
+
+        let mut bad_field = valid.clone();
+        bad_field["types"][2]["fields"][0]["name"] = Json::String("search(a: Int): Int #".into());
+        assert!(introspection_sdl(&bad_field).is_err());
+
+        let mut bad_enum = valid;
+        bad_enum["types"][0]["enumValues"][0]["name"] = Json::String("FAST }".into());
+        assert!(introspection_sdl(&bad_enum).is_err());
     }
 }

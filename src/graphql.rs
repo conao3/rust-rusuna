@@ -37,6 +37,7 @@ impl Schema {
     }
 
     fn role_document(&self, role: &str) -> Result<std::sync::Arc<DocumentSchema>, Error> {
+        const MAX_CACHED_ROLES: usize = 512;
         if let Some(cached) = self
             .role_documents
             .read()
@@ -53,10 +54,13 @@ impl Schema {
             &self.rest,
             role,
         ));
-        self.role_documents
+        let mut cache = self
+            .role_documents
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(role.to_string(), built.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() < MAX_CACHED_ROLES || self.roles().iter().any(|r| r == role) {
+            cache.insert(role.to_string(), built.clone());
+        }
         Ok(built)
     }
 
@@ -81,8 +85,9 @@ impl Schema {
                 None,
             );
         }
+        let document = self.role_document(role)?;
         query::parse(
-            &self.role_document(role)?,
+            &document,
             &self.rest,
             query,
             variables,
