@@ -346,7 +346,7 @@ impl<'a> Schemas<'a> {
         members: &mut Vec<Member<'a>>,
         depth: usize,
     ) -> Result<(), String> {
-        let mut active = std::collections::HashSet::new();
+        let mut active = BTreeSet::new();
         self.collect_inner(decl, occurs, members, depth, &mut active)
     }
 
@@ -356,7 +356,7 @@ impl<'a> Schemas<'a> {
         occurs: Occurs,
         members: &mut Vec<Member<'a>>,
         depth: usize,
-        active: &mut std::collections::HashSet<(usize, String, String)>,
+        active: &mut BTreeSet<(usize, &'static str, Name)>,
     ) -> Result<(), String> {
         const MAX_MEMBERS: usize = 4_096;
         if depth >= MAX_DEPTH {
@@ -376,6 +376,9 @@ impl<'a> Schemas<'a> {
                 "element" => {
                     let occurs = occurs.with(node)?;
                     if !occurs.prohibited {
+                        if members.len() >= MAX_MEMBERS {
+                            return Err("XSD group expansion exceeded member limit".into());
+                        }
                         members.push(self.member(child, false, occurs, Kind::Element)?);
                     }
                 }
@@ -394,6 +397,9 @@ impl<'a> Schemas<'a> {
                         }) {
                             *existing = attribute;
                         } else {
+                            if members.len() >= MAX_MEMBERS {
+                                return Err("XSD group expansion exceeded member limit".into());
+                            }
                             members.push(attribute);
                         }
                     }
@@ -401,6 +407,9 @@ impl<'a> Schemas<'a> {
                 "any" => {
                     let occurs = occurs.with(node)?;
                     if !occurs.prohibited {
+                        if members.len() >= MAX_MEMBERS {
+                            return Err("XSD group expansion exceeded member limit".into());
+                        }
                         members.push(Member {
                             name: Name::new("", "any"),
                             ty: Type::Scalar("JSON"),
@@ -431,7 +440,7 @@ impl<'a> Schemas<'a> {
                     let group = self.definition(kind, &qname)?;
                     let occurs = occurs.with(node)?;
                     if !occurs.prohibited {
-                        let key = (group.schema.len(), kind.to_string(), format!("{}:{}", qname.namespace, qname.local));
+                        let key = (std::ptr::from_ref(group.schema) as usize, kind, qname);
                         if !active.insert(key.clone()) {
                             return Err("cyclic XSD group reference".into());
                         }

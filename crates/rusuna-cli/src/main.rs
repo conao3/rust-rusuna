@@ -326,7 +326,7 @@ fn main() -> ExitCode {
             return ExitCode::from(code);
         }
     };
-    let format = cli.output.unwrap_or_else(|| {
+    let format = cli.output.unwrap_or(
         if matches!(
             &cli.command,
             Command::Schema {
@@ -336,8 +336,8 @@ fn main() -> ExitCode {
             Output::Text
         } else {
             Output::Json
-        }
-    });
+        },
+    );
     match execute(cli.command) {
         Ok(value) => {
             if writeln!(io::stdout().lock(), "{}", output(&value, format)).is_err() {

@@ -382,6 +382,17 @@ fn openapi_imports_match_the_committed_sdl() {
         assert_eq!(std::str::from_utf8(&result.stdout).unwrap(), expected);
         assert!(result.stderr.is_empty());
         rusuna::Schema::from_sdl(expected).unwrap();
+
+        let mut json_options = roles.to_vec();
+        json_options.extend(["--output", "json"]);
+        let json_result = import_openapi(file, source, &json_options);
+        assert!(
+            json_result.status.success(),
+            "{file}: {:?}",
+            json_result.stderr
+        );
+        let parsed: serde_json::Value = serde_json::from_slice(&json_result.stdout).unwrap();
+        assert_eq!(parsed["Sdl"].as_str().unwrap(), expected);
     }
 }
 

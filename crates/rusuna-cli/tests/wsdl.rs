@@ -149,6 +149,129 @@ fn wsdl_rejects_invalid_generated_sdl_before_printing() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("invalid generated SDL"));
 }
 
+#[test]
+fn wsdl_detects_cyclic_xsd_groups_and_supports_json_output() {
+    let temp = std::env::temp_dir().join(format!("rusuna-cyclic-wsdl-{}.xml", std::process::id()));
+    let document = r#"<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+        xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+        xmlns:tns="urn:cyclic"
+        xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        targetNamespace="urn:cyclic">
+      <types>
+        <xs:schema targetNamespace="urn:cyclic">
+          <xs:group name="SelfLoop">
+            <xs:sequence>
+              <xs:group ref="tns:SelfLoop"/>
+              <xs:group ref="tns:SelfLoop"/>
+            </xs:sequence>
+          </xs:group>
+          <xs:group name="Alpha">
+            <xs:sequence>
+              <xs:group ref="tns:Beta"/>
+            </xs:sequence>
+          </xs:group>
+          <xs:group name="Beta">
+            <xs:sequence>
+              <xs:group ref="tns:Alpha"/>
+            </xs:sequence>
+          </xs:group>
+          <xs:element name="GetSelf">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:group ref="tns:SelfLoop"/>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+          <xs:element name="GetSelfResponse">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="ok" type="xs:string"/>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+          <xs:element name="GetMutual">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:group ref="tns:Alpha"/>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+          <xs:element name="GetMutualResponse">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="ok" type="xs:string"/>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+          <xs:element name="GetHealth">
+            <xs:complexType>
+              <xs:sequence/>
+            </xs:complexType>
+          </xs:element>
+          <xs:element name="GetHealthResponse">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="status" type="xs:string"/>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+        </xs:schema>
+      </types>
+      <message name="SelfIn"><part name="parameters" element="tns:GetSelf"/></message>
+      <message name="SelfOut"><part name="parameters" element="tns:GetSelfResponse"/></message>
+      <message name="MutualIn"><part name="parameters" element="tns:GetMutual"/></message>
+      <message name="MutualOut"><part name="parameters" element="tns:GetMutualResponse"/></message>
+      <message name="HealthIn"><part name="parameters" element="tns:GetHealth"/></message>
+      <message name="HealthOut"><part name="parameters" element="tns:GetHealthResponse"/></message>
+      <portType name="CyclicPortType">
+        <operation name="GetSelf"><input message="tns:SelfIn"/><output message="tns:SelfOut"/></operation>
+        <operation name="GetMutual"><input message="tns:MutualIn"/><output message="tns:MutualOut"/></operation>
+        <operation name="GetHealth"><input message="tns:HealthIn"/><output message="tns:HealthOut"/></operation>
+      </portType>
+      <binding name="CyclicBinding" type="tns:CyclicPortType">
+        <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+        <operation name="GetSelf"><soap:operation soapAction=""/><input><soap:body use="literal"/></input><output><soap:body use="literal"/></output></operation>
+        <operation name="GetMutual"><soap:operation soapAction=""/><input><soap:body use="literal"/></input><output><soap:body use="literal"/></output></operation>
+        <operation name="GetHealth"><soap:operation soapAction=""/><input><soap:body use="literal"/></input><output><soap:body use="literal"/></output></operation>
+      </binding>
+      <service name="CyclicService">
+        <port name="CyclicPort" binding="tns:CyclicBinding">
+          <soap:address location="https://example.test/cyclic"/>
+        </port>
+      </service>
+    </definitions>"#;
+    std::fs::write(&temp, document).unwrap();
+    let result = import(&temp, &[]);
+    std::fs::remove_file(&temp).unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let sdl = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        sdl.contains("# Skipped GetSelf: cyclic XSD group reference"),
+        "{sdl}"
+    );
+    assert!(
+        sdl.contains("# Skipped GetMutual: cyclic XSD group reference"),
+        "{sdl}"
+    );
+    assert!(sdl.contains("get_health"), "{sdl}");
+    rusuna::Schema::from_sdl(&sdl).unwrap();
+
+    let json_output = import(
+        &Path::new(FIXTURES).join("country.wsdl"),
+        &["--output", "json"],
+    );
+    assert!(json_output.status.success());
+    let parsed: Value = serde_json::from_slice(&json_output.stdout).unwrap();
+    assert_eq!(
+        parsed["Sdl"].as_str().unwrap(),
+        std::fs::read_to_string(Path::new(FIXTURES).join("country.graphql")).unwrap()
+    );
+}
+
 async fn mock(
     sdl: &str,
     respond: impl Fn(axum::http::HeaderMap, String) -> axum::response::Response + Send + Sync + 'static,
