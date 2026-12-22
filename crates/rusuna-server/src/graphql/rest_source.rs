@@ -244,7 +244,7 @@ impl RestSource {
                 for value in values {
                     path.push(query);
                     query = '&';
-                    path.push_str(name);
+                    path.push_str(&utf8_percent_encode(name, ENCODE).to_string());
                     path.push('=');
                     path.push_str(&utf8_percent_encode(&value, ENCODE).to_string());
                 }
@@ -467,11 +467,14 @@ fn render(
         };
         let text = match (mode, value) {
             (Render::Path, value) => {
-                if value.is_null() || value.is_array() {
+                if value.is_null() || value.is_array() || value.is_object() {
                     return Err(invalid("a REST path marker requires a single value"));
                 }
                 let text = as_text(value);
-                if matches!(text.as_str(), "" | "." | "..") || text.contains('/') {
+                if matches!(text.as_str(), "" | "." | "..")
+                    || text.contains('/')
+                    || text.contains('\\')
+                {
                     return Err(invalid("invalid REST path segment"));
                 }
                 utf8_percent_encode(&text, ENCODE).to_string()

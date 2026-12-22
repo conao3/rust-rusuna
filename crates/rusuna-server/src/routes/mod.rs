@@ -25,6 +25,10 @@ use serde_json::Value as Json;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
+
+const INIT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CLOSE_REASON_BYTES: usize = 123;
 
 pub fn graphql<S, F, Fut>(schemas: HashMap<String, Schema>, session: F) -> MethodRouter<S>
 where
@@ -104,7 +108,9 @@ where
     })
 }
 
-async fn close(mut socket: WebSocket, code: u16, reason: String) {
+async fn close(mut socket: WebSocket, code: u16, mut reason: String) {
+    let end = reason.floor_char_boundary(MAX_CLOSE_REASON_BYTES.min(reason.len()));
+    reason.truncate(end);
     let _ = socket
         .send(Message::Close(Some(CloseFrame {
             code,
@@ -123,12 +129,20 @@ async fn serve<F, Fut>(
     F: Fn(&Parts, Json) -> Fut,
     Fut: Future<Output = Result<rusuna::Session, String>>,
 {
-    let first = loop {
-        match socket.recv().await {
-            Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => break message,
-            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
-            Some(Ok(_)) => {}
+    let first = match tokio::time::timeout(INIT_TIMEOUT, async {
+        loop {
+            match socket.recv().await {
+                Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => return Some(message),
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
+                Some(Ok(_)) => {}
+            }
         }
+    })
+    .await
+    {
+        Ok(Some(message)) => message,
+        Ok(None) => return,
+        Err(_) => return close(socket, 4408, "connection_init timed out".into()).await,
     };
     let init = serde_json::from_slice::<Json>(&first.clone().into_data())
         .ok()

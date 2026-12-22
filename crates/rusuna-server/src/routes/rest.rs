@@ -362,7 +362,17 @@ where
     let mut texts: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
-    texts.extend(path.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    for (k, v) in path.iter() {
+        let decoded = match percent_encoding::percent_decode_str(v).decode_utf8() {
+            Ok(decoded) => decoded.into_owned(),
+            Err(_) => {
+                return bad_request(format!(
+                    "the URL variable {k} is not valid percent-encoded UTF-8"
+                ));
+            }
+        };
+        texts.push((k.to_string(), decoded));
+    }
     for (name, text) in texts {
         let Some(ty) = prepared.variables.get(&name) else {
             return bad_request(format!("unexpected variable {name}"));
@@ -411,7 +421,9 @@ fn status(error: &ServerError) -> StatusCode {
     match code {
         Some("access-denied") => StatusCode::FORBIDDEN,
         Some("unexpected") => StatusCode::INTERNAL_SERVER_ERROR,
-        Some("remote-schema-error" | "rest-source-error") => StatusCode::BAD_GATEWAY,
+        Some("remote-schema-error" | "rest-source-error" | "soap-source-error" | "soap-fault") => {
+            StatusCode::BAD_GATEWAY
+        }
         _ => StatusCode::BAD_REQUEST,
     }
 }
