@@ -26,6 +26,7 @@ use std::time::Duration;
 
 /// The errors of this module.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// A trigger, cron or delivery definition is invalid.
     Definition(String),
@@ -330,14 +331,32 @@ pub async fn redeliver<'e>(executor: impl sqlx::PgExecutor<'e>, id: &str) -> Res
 /// Deletes delivered events completed before `before`, with their invocations.
 ///
 /// The latest occurrence of each cron trigger stays: a worker that starts reads it to
-/// find the occurrences it missed. Failed and pending events stay. Returns the number of
-/// deleted events.
+/// find the occurrences it missed. Failed and pending events stay; [`cleanup_failed`]
+/// deletes failed events. Returns the number of deleted events.
 pub async fn cleanup<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     before: DateTime<Utc>,
 ) -> Result<u64, Error> {
     let result = sqlx::query(
         "DELETE FROM rusuna.event_log AS e WHERE e.status = 'delivered' AND e.completed_at < $1 AND NOT (e.kind = 'cron' AND e.scheduled_at = (SELECT max(c.scheduled_at) FROM rusuna.event_log AS c WHERE c.kind = 'cron' AND c.trigger_name = e.trigger_name))",
+    )
+    .bind(before)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Deletes failed events completed before `before`, with their invocations.
+///
+/// A deleted event can no longer be passed to [`redeliver`]. The latest occurrence of each
+/// cron trigger stays, as in [`cleanup`]. Delivered and pending events stay. Returns the
+/// number of deleted events.
+pub async fn cleanup_failed<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    before: DateTime<Utc>,
+) -> Result<u64, Error> {
+    let result = sqlx::query(
+        "DELETE FROM rusuna.event_log AS e WHERE e.status = 'failed' AND e.completed_at < $1 AND NOT (e.kind = 'cron' AND e.scheduled_at = (SELECT max(c.scheduled_at) FROM rusuna.event_log AS c WHERE c.kind = 'cron' AND c.trigger_name = e.trigger_name))",
     )
     .bind(before)
     .execute(executor)

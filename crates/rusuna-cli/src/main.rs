@@ -90,6 +90,11 @@ enum SchemaCommand {
         mutation: Vec<String>,
         #[arg(long)]
         port: Option<String>,
+        #[arg(
+            long,
+            help = "Directory that WSDL and XSD imports must stay in [default: the directory of the WSDL file]"
+        )]
+        import_root: Option<PathBuf>,
     },
     #[command(about = "Validate mapping SDL and list the roles it declares")]
     CheckSdl {
@@ -216,10 +221,19 @@ fn execute(command: Command) -> Result<Json, Error> {
                     query,
                     mutation,
                     port,
+                    import_root,
                 },
-        } => rusuna_cli::import_wsdl(&path, &source, &role, &query, &mutation, port.as_deref())
-            .map(|sdl| json!({"Sdl": sdl}))
-            .map_err(Error::Wsdl),
+        } => rusuna_cli::import_wsdl(
+            &path,
+            &source,
+            &role,
+            &query,
+            &mutation,
+            port.as_deref(),
+            import_root.as_deref(),
+        )
+        .map(|sdl| json!({"Sdl": sdl}))
+        .map_err(Error::Wsdl),
         Command::Schema {
             command: SchemaCommand::CheckSdl { schema },
         } => Ok(json!({"Roles": Schema::from_sdl(&schema)?.roles()})),
@@ -244,7 +258,7 @@ fn execute(command: Command) -> Result<Json, Error> {
                 &Session::from_json(role, &session)?,
             )?;
             Ok(
-                json!({"Fields": fields.into_iter().map(|f| json!({"ResponseKey": f.response_key, "Sql": f.compiled.sql, "Params": f.compiled.params.into_iter().map(parameter).collect::<Vec<_>>()})).collect::<Vec<_>>()}),
+                json!({"Fields": fields.into_iter().map(|f| json!({"ResponseKey": f.response_key, "Mutation": f.mutation, "Sql": f.compiled.sql, "Params": f.compiled.params.into_iter().map(parameter).collect::<Vec<_>>()})).collect::<Vec<_>>()}),
             )
         }
         Command::Events {

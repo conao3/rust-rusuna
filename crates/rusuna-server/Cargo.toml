@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 description = "PostgreSQL execution, async-graphql schemas, axum routes and event workers for rusuna"
 keywords = ["graphql", "postgresql", "hasura", "axum", "webhook"]
 categories = ["database", "web-programming::http-server"]
@@ -14,34 +14,38 @@ categories = ["database", "web-programming::http-server"]
 all-features = true
 
 [features]
-default = ["postgres", "axum"]
+default = ["postgres", "axum", "rest", "soap"]
 postgres = ["dep:chrono", "dep:rusuna", "dep:serde_json", "dep:sqlx", "dep:tokio"]
 graphql = [
     "dep:async-graphql",
     "dep:async-graphql-value",
     "dep:async-trait",
-    "dep:base64",
     "dep:bytes",
     "dep:chrono",
-    "dep:encoding_rs",
     "dep:futures-util",
-    "dep:getrandom",
     "dep:http",
     "dep:http-body-util",
     "dep:httpdate",
     "dep:hyper",
     "dep:hyper-rustls",
     "dep:hyper-util",
-    "dep:mime",
     "dep:percent-encoding",
-    "dep:quick-xml",
-    "dep:roxmltree",
     "dep:rusuna",
     "dep:rustls",
     "dep:serde_json",
-    "dep:sha1",
     "dep:tokio",
     "dep:url",
+]
+rest = ["graphql"]
+soap = [
+    "rest",
+    "dep:base64",
+    "dep:encoding_rs",
+    "dep:getrandom",
+    "dep:mime",
+    "dep:quick-xml",
+    "dep:roxmltree",
+    "dep:sha1",
     "dep:uuid",
 ]
 axum = ["graphql", "dep:async-graphql-axum", "dep:axum", "dep:form_urlencoded", "dep:serde", "futures-util/sink"]
@@ -104,15 +108,15 @@ required-features = ["axum", "events"]
 
 [[example]]
 name = "countryinfo"
-required-features = ["axum"]
+required-features = ["axum", "soap"]
 
 [[example]]
 name = "pokeapi"
-required-features = ["axum"]
+required-features = ["axum", "rest"]
 
 [[test]]
 name = "countryinfo"
-required-features = ["axum"]
+required-features = ["axum", "soap"]
 
 [[test]]
 name = "events"
@@ -120,11 +124,11 @@ required-features = ["events"]
 
 [[test]]
 name = "pokeapi"
-required-features = ["axum"]
+required-features = ["axum", "rest"]
 
 [[test]]
 name = "rest_only"
-required-features = ["axum"]
+required-features = ["axum", "soap"]
 
 [[test]]
 name = "types"

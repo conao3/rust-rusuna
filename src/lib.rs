@@ -581,6 +581,16 @@ pub enum Error {
     ReadOnly {
         table: String,
     },
+    /// Two fields of a table that can be written map to the same SQL column.
+    DuplicateColumn {
+        table: String,
+        column: String,
+    },
+    /// A write permission sets the preset of a field more than once.
+    DuplicatePreset {
+        table: String,
+        field: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -596,6 +606,14 @@ impl fmt::Display for Error {
                 write!(f, "permission requirements for `{name}` are not satisfied")
             }
             Self::ReadOnly { table } => write!(f, "`{table}` is read-only"),
+            Self::DuplicateColumn { table, column } => write!(
+                f,
+                "two fields of `{table}` map to the SQL column `{column}`; only a read-only table may repeat a column"
+            ),
+            Self::DuplicatePreset { table, field } => write!(
+                f,
+                "a write permission of `{table}` sets the preset of `{field}` more than once"
+            ),
             Self::InvalidArguments { table } => {
                 write!(
                     f,
@@ -738,6 +756,33 @@ impl Schema {
             return Err(Error::ReadOnly {
                 table: table.name.clone(),
             });
+        }
+        for table in &tables {
+            let mut columns = std::collections::BTreeSet::new();
+            if !table.read_only
+                && let Some(column) = table
+                    .columns
+                    .iter()
+                    .find(|column| !columns.insert(column.column.as_str()))
+            {
+                return Err(Error::DuplicateColumn {
+                    table: table.name.clone(),
+                    column: column.column.clone(),
+                });
+            }
+            for permission in &table.write_permissions {
+                let mut fields = std::collections::BTreeSet::new();
+                if let Some((field, _)) = permission
+                    .presets
+                    .iter()
+                    .find(|(field, _)| !fields.insert(field.as_str()))
+                {
+                    return Err(Error::DuplicatePreset {
+                        table: table.name.clone(),
+                        field: field.clone(),
+                    });
+                }
+            }
         }
         let writes = mutation::catalog(&tables)?;
         Ok(Self {

@@ -118,6 +118,11 @@ impl<'a> Types<'a> {
             Some(StringEnum::Values(values)) => self.enumeration(schema, hint, &values),
             Some(StringEnum::String) => "String".into(),
             None => match schema_type(schema) {
+                Some("integer")
+                    if direction == Direction::Output && schema["format"] == "int64" =>
+                {
+                    "ID".into()
+                }
                 Some("integer") => "Int".into(),
                 Some("number") => "Float".into(),
                 Some("boolean") => "Boolean".into(),

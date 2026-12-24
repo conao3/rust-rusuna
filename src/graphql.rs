@@ -122,6 +122,12 @@ impl Schema {
             .collect()
     }
 
+    /// Checks the session variables of `session` against the types of the fields the
+    /// permissions of its role compare them with.
+    pub fn check_session(&self, session: &Session) -> Result<(), Error> {
+        query::check_session(self.document()?, session)
+    }
+
     pub fn rest_selection<'a>(
         &self,
         target: &str,

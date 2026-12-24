@@ -1,0 +1,38 @@
+name: Audit
+on:
+  schedule:
+    - cron: "17 18 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - src/compiler.rs
+      - audit/**
+      - deny.toml
+      - Cargo.lock
+      - bench/Cargo.lock
+      - flake.lock
+      - .github/workflows/audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proofs:
+    name: leanassay audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix develop --command make audit
+
+  dependencies:
+    name: Dependency advisories, licenses and sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix develop --command make deny

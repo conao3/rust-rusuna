@@ -6,9 +6,13 @@
 //! | Feature | Module | Purpose |
 //! |---|---|---|
 //! | `postgres` | [`postgres`] | sqlx PostgreSQL query, mutation and subscription execution |
-//! | `graphql` | [`graphql`] | Dynamic `async-graphql` schema builder with remote, REST and SOAP sources |
+//! | `graphql` | [`graphql`] | Dynamic `async-graphql` schema builder with hand-written fields and remote schemas |
+//! | `rest` | [`graphql::RestSource`] | REST data sources for `@rest` fields; enables `graphql` |
+//! | `soap` | [`graphql::SoapSource`] | SOAP data sources for `@soap` fields, with the XML and MTOM dependencies; enables `rest` |
 //! | `axum` | [`routes`] | `POST`, `graphql-transport-ws` WebSocket and REST endpoint routes |
 //! | `events` | [`events`] | Event trigger migrations, cron triggers, webhooks and background worker |
+//!
+//! The default features are `postgres`, `axum`, `rest` and `soap`.
 
 #[cfg(feature = "events")]
 pub mod events;

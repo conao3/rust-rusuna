@@ -11,6 +11,17 @@ use std::time::Duration;
 /// The time a remote schema has to answer, unless [`RemoteSchema::timeout`] sets another.
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(60);
 const REMOTE_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const UNFORWARDED_HEADERS: [&str; 9] = [
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+    "proxy-connection",
+];
 
 const INTROSPECTION: &str = "query IntrospectionQuery { __schema { queryType { name } mutationType { name } subscriptionType { name } types { kind name description fields(includeDeprecated: true) { name description args { name description type { ...TypeRef } defaultValue } type { ...TypeRef } } inputFields { name description type { ...TypeRef } defaultValue } enumValues(includeDeprecated: true) { name description } possibleTypes { name } } } } fragment TypeRef on __Type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } }";
 
@@ -87,9 +98,18 @@ impl RemoteSchema {
     }
 
     /// Forwards the client request's header `name`, when present, from [`ClientHeaders`].
+    ///
+    /// The headers that describe the client connection or the framing of its body
+    /// (`host`, `content-length`, `transfer-encoding`, `connection`, `keep-alive`, `te`,
+    /// `trailer`, `upgrade` and `proxy-connection`) are rejected.
     pub fn forward_header(mut self, name: &str) -> Result<Self, Error> {
         let header = HeaderName::from_bytes(name.as_bytes())
             .map_err(|e| self.invalid(format!("invalid header {name}: {e}")))?;
+        if UNFORWARDED_HEADERS.contains(&header.as_str()) {
+            return Err(self.invalid(format!(
+                "the header {header} describes the client connection and cannot be forwarded"
+            )));
+        }
         if !self.forward.contains(&header) {
             self.forward.push(header);
         }
@@ -379,6 +399,7 @@ struct Remote {
     timeout: Duration,
     catalog: Catalog,
     client: crate::http_client::Client,
+    internal_errors: bool,
 }
 
 pub(crate) struct Attached {
@@ -417,7 +438,7 @@ fn local_ref(prefix: &str, ty: &Type) -> TypeRef {
 pub(crate) fn attach(
     remotes: Vec<RemoteSchema>,
     relations: &BTreeMap<(String, String), RestRemoteRelation>,
-    role: &str,
+    (role, internal_errors): (&str, bool),
     (query, mutation): (&str, &str),
     taken: &mut Taken,
 ) -> Result<Attached, Error> {
@@ -586,6 +607,7 @@ pub(crate) fn attach(
             timeout: remote.timeout,
             catalog,
             client: crate::http_client::Client::new(),
+            internal_errors,
         });
         if let Some(referenced) = referenced {
             let query_fields = match definitions.get(&query_root).map(|d| &d.kind) {
@@ -865,9 +887,9 @@ impl Relation {
         fields: &[SelectionField<'_>],
         keys: &[Vec<Json>],
     ) -> async_graphql::Result<Vec<Outcome>> {
-        let mut document = self.remote.document();
+        let mut document = self.remote.document(ctx.ctx);
         if let Some(child) = &self.child {
-            document.selection_body(child, fields)?;
+            document.selection_body(child, fields, None)?;
         }
         let selection = std::mem::take(&mut document.text);
         let aliases: Vec<_> = (0..keys.len()).map(|index| format!("r{index}")).collect();
@@ -900,13 +922,13 @@ impl Relation {
             }
         }
         if !global.is_empty() {
-            return Err(graphql_error(global));
+            return Err(graphql_error(&self.remote, global));
         }
         Ok(aliases
             .into_iter()
             .map(|alias| {
                 if let Some(errors) = errors.remove(&alias) {
-                    return Err(graphql_error(errors));
+                    return Err(graphql_error(&self.remote, errors));
                 }
                 reply
                     .data
@@ -926,15 +948,32 @@ struct Reply {
     errors: Vec<Json>,
 }
 
-fn graphql_error(errors: Vec<Json>) -> async_graphql::Error {
+fn graphql_error(remote: &Remote, errors: Vec<Json>) -> async_graphql::Error {
     let message = errors[0]["message"]
         .as_str()
         .unwrap_or("returned an error")
         .to_string();
-    async_graphql::Error::new(message).extend_with(|_, e| {
+    let forwarded = errors
+        .iter()
+        .map(|error| {
+            let mut entry = serde_json::Map::new();
+            for key in ["message", "path"] {
+                if let Some(value) = error.get(key) {
+                    entry.insert(key.into(), value.clone());
+                }
+            }
+            Json::Object(entry)
+        })
+        .collect();
+    let error = async_graphql::Error::new(message).extend_with(|_, e| {
         e.set("code", "remote-schema-error");
-        e.set("remote_errors", scalar_value(&Json::Array(errors)));
-    })
+        e.set("remote_errors", scalar_value(&Json::Array(forwarded)));
+    });
+    internal(
+        error,
+        remote.internal_errors,
+        scalar_value(&serde_json::json!({ "remote_errors": errors })),
+    )
 }
 
 impl Remote {
@@ -952,13 +991,13 @@ impl Remote {
         headers
     }
 
-    fn document(&self) -> Document<'_> {
+    fn document<'a>(&'a self, ctx: &'a async_graphql::Context<'a>) -> Document<'a> {
         Document {
             catalog: &self.catalog,
             text: String::new(),
             definitions: Vec::new(),
             variables: serde_json::Map::new(),
-            omit_null: true,
+            nulls: Nulls::Explicit(ctx),
             #[cfg(feature = "postgres")]
             has_table_rest: false,
         }
@@ -980,7 +1019,14 @@ impl Remote {
         )
         .await
         .map_err(|_| remote_error(self, format!("did not answer in {:?}", self.timeout)))?
-        .map_err(|e| remote_error(self, format!("is unreachable: {e}")))?;
+        .map_err(|e| match e {
+            crate::http_client::Error::Connection(detail) => internal(
+                remote_error(self, "is unreachable".into()),
+                self.internal_errors,
+                scalar_value(&serde_json::json!({ "message": detail })),
+            ),
+            e => remote_error(self, format!("is unreachable: {e}")),
+        })?;
         let mut json: Json = serde_json::from_slice(&response.body).map_err(|_| {
             remote_error(
                 self,
@@ -1026,11 +1072,17 @@ async fn request(
         .children
         .get(&(parent.to_string(), field.name().to_string()))
         .map(String::as_str);
-    let mut document = remote.document();
-    document.field(parent, &field, child, Some(target))?;
+    let mut document = remote.document(ctx.ctx);
+    document.field(
+        parent,
+        &field,
+        child,
+        Some(target),
+        Some(&ctx.ctx.item.node),
+    )?;
     let mut reply = remote.execute(ctx, document, keyword).await?;
     if !reply.errors.is_empty() {
-        return Err(graphql_error(reply.errors));
+        return Err(graphql_error(remote, reply.errors));
     }
     let value = reply
         .data

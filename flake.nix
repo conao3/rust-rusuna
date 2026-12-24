@@ -29,6 +29,14 @@
         let
           leanfran = inputs.leanfran.packages.${system}.leanfran;
           cargo-leanfran = inputs.leanfran.packages.${system}.cargo-leanfran;
+          leanVersion = pkgs.lib.removePrefix "leanprover/lean4:v" (
+            pkgs.lib.trim (builtins.readFile ./lean-toolchain)
+          );
+          lean =
+            assert pkgs.lib.assertMsg (
+              pkgs.lean4.version == leanVersion
+            ) "nixpkgs has Lean ${pkgs.lean4.version}, but lean-toolchain pins ${leanVersion}";
+            pkgs.lean4;
         in
         {
           treefmt = {
@@ -44,7 +52,8 @@
               pkgs.clippy
               pkgs.rustfmt
               pkgs.rust-analyzer
-              pkgs.lean4
+              pkgs.cargo-deny
+              lean
               pkgs.gnumake
               pkgs.postgresql_17
               leanfran

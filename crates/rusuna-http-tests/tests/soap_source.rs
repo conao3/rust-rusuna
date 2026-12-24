@@ -2343,6 +2343,7 @@ async fn generated_rpc_sdl_runs_literal_and_encoded_operations() {
         &[],
         &[],
         None,
+        None,
     )
     .unwrap();
     assert!(

@@ -168,6 +168,13 @@ impl SoapSource {
         self
     }
 
+    /// The largest number of requests one table field without `batch` sends for one
+    /// operation. Defaults to 100.
+    pub fn max_fan_out(mut self, max_fan_out: usize) -> Self {
+        self.transport = self.transport.max_fan_out(max_fan_out);
+        self
+    }
+
     pub fn retry(mut self, times: usize, delay: Duration) -> Self {
         self.transport = self.transport.retry(times, delay);
         self

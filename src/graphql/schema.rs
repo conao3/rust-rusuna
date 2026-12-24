@@ -1102,7 +1102,7 @@ pub(super) fn load(sdl: &str) -> Result<Schema, Error> {
             });
         }
     }
-    rest::permissions(&mut rest, &document, &objects)?;
+    rest::permissions(&mut rest, &mut document, &objects)?;
     writes::permissions(&objects, &mut tables, &mut document)?;
     let mut schema = Schema::new(tables, roots)?;
     schema.document = Some(document);

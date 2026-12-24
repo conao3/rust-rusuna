@@ -188,6 +188,16 @@ async fn fetch(
             })
         })
         .collect();
+    if unique.len() > source.max_fan_out {
+        let error = invalid(format!(
+            "{}.{} needs {} requests, more than the {} its source allows for one operation; select fewer rows or declare batch",
+            key.0,
+            key.1,
+            unique.len(),
+            source.max_fan_out
+        ));
+        return vec![Err(error); tuples.len()];
+    }
     let results = join_all(unique.into_iter().map(async |tuple| {
         let value = |name: &str| {
             let index = columns.iter().position(|column| column == name).unwrap();

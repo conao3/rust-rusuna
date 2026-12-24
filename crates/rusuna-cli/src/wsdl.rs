@@ -24,8 +24,9 @@ pub fn import_wsdl(
     queries: &[String],
     mutations: &[String],
     port: Option<&str>,
+    import_root: Option<&Path>,
 ) -> Result<String, String> {
-    let documents = Documents::load(path)?;
+    let documents = Documents::load(path, import_root)?;
     let wsdl = Wsdl::new(&documents.definitions)?;
     let port = wsdl.port(port)?;
     let schemas = Schemas::new(&documents.schemas)?;
@@ -119,6 +120,7 @@ fn is_query(name: &str, queries: &[String], mutations: &[String]) -> bool {
 struct Documents {
     definitions: Vec<Node>,
     schemas: Vec<SchemaDoc>,
+    root: PathBuf,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -128,7 +130,7 @@ enum Import {
     Include(String),
 }
 
-fn resolve_path(path: &Path, location: &str) -> Result<PathBuf, String> {
+fn resolve_path(root: &Path, path: &Path, location: &str) -> Result<PathBuf, String> {
     let invalid = || {
         format!(
             "{}: import location {location:?} must be a local relative path",
@@ -144,22 +146,47 @@ fn resolve_path(path: &Path, location: &str) -> Result<PathBuf, String> {
     {
         return Err(invalid());
     }
-    path.with_file_name(location_decoded.as_ref())
+    let resolved = path
+        .with_file_name(location_decoded.as_ref())
         .canonicalize()
         .map_err(|error| {
             format!(
                 "{}: cannot resolve import {location:?}: {error}",
                 path.display()
             )
-        })
+        })?;
+    if !resolved.starts_with(root) {
+        return Err(format!(
+            "{}: import location {location:?} leaves the import root {}; pass --import-root",
+            path.display(),
+            root.display()
+        ));
+    }
+    Ok(resolved)
 }
 
 impl Documents {
-    fn load(path: &Path) -> Result<Self, String> {
+    fn load(path: &Path, import_root: Option<&Path>) -> Result<Self, String> {
         let path = path
             .canonicalize()
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let mut documents = Self::default();
+        let root = match import_root {
+            Some(root) => root
+                .canonicalize()
+                .map_err(|error| format!("cannot read {}: {error}", root.display()))?,
+            None => path.parent().unwrap_or(Path::new("/")).to_path_buf(),
+        };
+        if !path.starts_with(&root) {
+            return Err(format!(
+                "{} is outside the import root {}",
+                path.display(),
+                root.display()
+            ));
+        }
+        let mut documents = Self {
+            root,
+            ..Self::default()
+        };
         let mut pending = VecDeque::from([(path, Import::Wsdl)]);
         let mut seen = BTreeSet::new();
         let mut files = BTreeMap::<PathBuf, Node>::new();
@@ -186,7 +213,10 @@ impl Documents {
                     }
                     for import in root.children(WSDL, "import") {
                         let location = import.required("location")?;
-                        pending.push_back((resolve_path(&path, location)?, Import::Wsdl));
+                        pending.push_back((
+                            resolve_path(&documents.root, &path, location)?,
+                            Import::Wsdl,
+                        ));
                     }
                     for schema in root
                         .children(WSDL, "types")
@@ -231,11 +261,11 @@ impl Documents {
         for child in &schema.children {
             if child.is(XSD, "import") {
                 if let Some(location) = child.attr("schemaLocation") {
-                    pending.push_back((resolve_path(path, location)?, Import::Schema));
+                    pending.push_back((resolve_path(&self.root, path, location)?, Import::Schema));
                 }
             } else if child.is(XSD, "include") {
                 pending.push_back((
-                    resolve_path(path, child.required("schemaLocation")?)?,
+                    resolve_path(&self.root, path, child.required("schemaLocation")?)?,
                     Import::Include(namespace.into()),
                 ));
             }

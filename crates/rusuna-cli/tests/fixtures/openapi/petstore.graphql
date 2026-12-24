@@ -10,7 +10,7 @@ type Mutation {
 scalar JSON
 
 type Pet {
-  id: Int!
+  id: ID!
   name: String!
   tag: String
 }

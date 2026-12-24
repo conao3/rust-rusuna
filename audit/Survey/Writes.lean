@@ -37,5 +37,5 @@ local instance : Arbitrary WritePlan := ⟨do
     outputs := [.count "affected_rows", .rows "returning" [.column "a" (.column "a"),
       .relation "same" .array scan ["a"] ["a"] [.column "a" (.column "a")]]] }⟩
 
-#assay writeBodyToks emitWrite using emitWrite_slots
-#assay resolveWriteRaw resolveWrite runWrite using resolveWrite_secure runWrite_accepts
+#assay insertToks writeBodyToks emitWrite using insertToks_values writeBodyToks_values emitWrite_params emitWrite_slots
+#assay resolveWriteRaw resolveWrite runWrite using resolveWrite_secure runWrite_accepts runWrite_params

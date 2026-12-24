@@ -28,22 +28,35 @@ use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use std::time::Duration;
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
 mod remote;
 mod rest_source;
+#[cfg(not(feature = "soap"))]
+#[path = "soap_disabled.rs"]
+mod soap_source;
+#[cfg(feature = "soap")]
 mod soap_source;
 
 pub use remote::{ClientHeaders, REMOTE_TIMEOUT, RemoteSchema};
+#[cfg(feature = "rest")]
 pub use rest_source::RestSource;
+#[cfg(not(feature = "rest"))]
+use rest_source::RestSource;
+#[cfg(not(feature = "soap"))]
+use soap_source::SoapSource;
+#[cfg(feature = "soap")]
 pub use soap_source::{PasswordType, SoapSource, SoapVersion};
 
 #[cfg(feature = "postgres")]
 pub const HIDDEN_PREFIX: &str = "__rusuna_";
 
 const BUILTIN_SCALARS: [&str; 5] = ["Int", "Float", "String", "Boolean", "ID"];
+const MAX_ROOT_SPREADS: usize = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     Schema(rusuna::Error),
     Sdl(String),
@@ -67,6 +80,11 @@ pub enum Error {
         name: String,
         message: String,
     },
+    /// The async-graphql schema of a role cannot be finished.
+    Build {
+        role: String,
+        message: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -85,6 +103,7 @@ impl fmt::Display for Error {
             Self::Remote { name, message } => write!(f, "remote schema {name}: {message}"),
             Self::Rest { name, message } => write!(f, "REST source {name}: {message}"),
             Self::Soap { name, message } => write!(f, "SOAP source {name}: {message}"),
+            Self::Build { role, message } => write!(f, "schema of the role {role}: {message}"),
         }
     }
 }
@@ -114,6 +133,89 @@ pub struct Builder {
     remotes: Vec<RemoteSchema>,
     rest: Vec<RestSource>,
     soap: Vec<SoapSource>,
+    options: Options,
+}
+
+/// The settings of the schema of one role, set with [`Builder::options`].
+///
+/// ```
+/// let mut options = rusuna_server::graphql::Options::default();
+/// options.max_root_fields = Some(20);
+/// options.disable_introspection = true;
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Options {
+    /// Adds the details of database and remote schema errors to the errors of this role, as
+    /// `extensions.internal`.
+    ///
+    /// An error of the database or of a remote schema reaches the client as a fixed message
+    /// for its class and `extensions.code`. The details (the database message with its
+    /// SQLSTATE, constraint and table names, the transport error of a remote schema and the
+    /// complete errors it answered) can name parts of the database and the network that the
+    /// role cannot see, so only the role `admin` receives them unless this is set.
+    pub expose_internal_errors: bool,
+    /// Rejects introspection queries on the schema [`Parts::schema`] and
+    /// [`Parts::register`] build.
+    pub disable_introspection: bool,
+    /// The largest number of root fields an operation selects. An operation with more is
+    /// rejected with `validation-failed` before any root field runs.
+    pub max_root_fields: Option<usize>,
+    /// The `statement_timeout` of the statement of each SQL root field of a query or a
+    /// mutation, rounded up to a millisecond. A query root field then runs in a
+    /// transaction of its own. Subscriptions and the statements of REST-to-table
+    /// relationships use the settings of the pool's connections.
+    pub statement_timeout: Option<Duration>,
+    /// Runs the SQL root fields of a query one after another in one `REPEATABLE READ`,
+    /// `READ ONLY` transaction, so that they read the same snapshot. Without it the root
+    /// fields run concurrently on connections of their own.
+    pub query_snapshot: bool,
+}
+
+/// The largest number of subscriptions one connection holds at a time.
+///
+/// Put it in the connection data of a WebSocket connection; `routes::WsOptions` does so
+/// for `routes::graphql_ws_with`. A subscription root field that would exceed the limit
+/// fails with `limit-exceeded`. The count covers the subscriptions that share this value.
+#[derive(Debug, Clone)]
+pub struct SubscriptionLimit {
+    max: usize,
+    free: Arc<Semaphore>,
+}
+
+impl SubscriptionLimit {
+    pub fn new(max: usize) -> Self {
+        let max = max.min(Semaphore::MAX_PERMITS);
+        Self {
+            max,
+            free: Arc::new(Semaphore::new(max)),
+        }
+    }
+
+    /// The number of subscriptions that count toward the limit now.
+    pub fn active(&self) -> usize {
+        self.max - self.free.available_permits()
+    }
+
+    fn acquire(ctx: &ResolverContext<'_>) -> async_graphql::Result<Option<OwnedSemaphorePermit>> {
+        let Some(limit) = ctx.data_opt::<Self>() else {
+            return Ok(None);
+        };
+        limit
+            .free
+            .clone()
+            .try_acquire_owned()
+            .map(Some)
+            .map_err(|_| {
+                coded(
+                    format!(
+                        "the connection holds its limit of {} subscriptions",
+                        limit.max
+                    ),
+                    "limit-exceeded",
+                )
+            })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +247,8 @@ struct Shared {
     subscription: String,
     catalog: Catalog,
     rest: rest_source::RestRuntime,
+    internal_errors: bool,
+    options: Options,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -184,7 +288,14 @@ impl Builder {
             remotes: Vec::new(),
             rest: Vec::new(),
             soap: Vec::new(),
+            options: Options::default(),
         }
+    }
+
+    /// Sets the limits and the error detail of the role's schema.
+    pub fn options(mut self, options: Options) -> Self {
+        self.options = options;
+        self
     }
 
     /// Adds the query and mutation root fields of a remote schema, when it serves the role.
@@ -193,11 +304,15 @@ impl Builder {
         self
     }
 
+    /// Adds a REST data source, which the `@rest` fields of the SDL name.
+    #[cfg(feature = "rest")]
     pub fn rest(mut self, source: RestSource) -> Self {
         self.rest.push(source);
         self
     }
 
+    /// Adds a SOAP data source, which the `@soap` fields of the SDL name.
+    #[cfg(feature = "soap")]
     pub fn soap(mut self, source: SoapSource) -> Self {
         self.soap.push(source);
         self
@@ -322,10 +437,11 @@ impl Builder {
             query: root_names(&query_name),
             mutation: root_names(&mutation_name),
         };
+        let internal_errors = self.options.expose_internal_errors || self.role == "admin";
         let attached = remote::attach(
             self.remotes,
             &self.schema.rest_catalog().remote_relations,
-            &self.role,
+            (&self.role, internal_errors),
             (&query_name, &mutation_name),
             &mut taken,
         )?;
@@ -422,6 +538,8 @@ impl Builder {
         let shared = Arc::new(Shared {
             schema: self.schema,
             rest,
+            internal_errors,
+            options: self.options,
             role: self.role,
             query: query_name.clone(),
             mutation: mutation_name.clone(),
@@ -638,7 +756,13 @@ impl Parts {
         if !self.shared.schema.rest_catalog().fields.is_empty() {
             builder = builder.extension(rest_source::RestExecution);
         }
-        builder.extension(Execution)
+        if self.shared.options.disable_introspection {
+            builder = builder.disable_introspection();
+        }
+        builder.extension(Execution {
+            internal_errors: self.shared.internal_errors,
+            max_root_fields: self.shared.options.max_root_fields,
+        })
     }
 
     pub fn schema(self) -> SchemaBuilder {
@@ -649,6 +773,52 @@ impl Parts {
         );
         self.register(builder)
     }
+}
+
+/// Builds the schema of each role in `roles`, keyed by role, as the routes take them.
+///
+/// `configure` receives the [`Builder`] of a role and returns its schema builder: add
+/// sources, options and hand-written fields to the first and the pool, the subscription
+/// engine and other data to the second.
+///
+/// ```
+/// # use std::sync::Arc;
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let schema = Arc::new(rusuna::Schema::from_sdl(
+///     r#"type Query { time: String @rest(source: "clock", path: "/now", roles: ["user"]) }"#,
+/// )?);
+/// let clock = rusuna_server::graphql::RestSource::new("clock", "https://clock.example")?;
+/// let roles = ["admin", "user"];
+/// let schemas = rusuna_server::graphql::role_schemas(&schema, roles, |builder| {
+///     Ok(builder.rest(clock.clone()).build()?.schema())
+/// })?;
+/// assert_eq!(schemas.len(), 2);
+/// # Ok(())
+/// # }
+/// ```
+pub fn role_schemas<I, S, F>(
+    schema: &Arc<rusuna::Schema>,
+    roles: I,
+    mut configure: F,
+) -> Result<std::collections::HashMap<String, async_graphql::dynamic::Schema>, Error>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+    F: FnMut(Builder) -> Result<SchemaBuilder, Error>,
+{
+    roles
+        .into_iter()
+        .map(|role| {
+            let role = role.into();
+            let built = configure(Builder::new(schema.clone(), role.clone()))?
+                .finish()
+                .map_err(|error| Error::Build {
+                    role: role.clone(),
+                    message: error.to_string(),
+                })?;
+            Ok((role, built))
+        })
+        .collect()
 }
 
 #[cfg(feature = "postgres")]
@@ -827,21 +997,45 @@ fn coded(message: impl Into<String>, code: &'static str) -> async_graphql::Error
     async_graphql::Error::new(message).extend_with(|_, e| e.set("code", code))
 }
 
+fn internal(error: async_graphql::Error, expose: bool, detail: Value) -> async_graphql::Error {
+    if expose {
+        error.extend_with(|_, e| e.set("internal", detail))
+    } else {
+        error
+    }
+}
+
 #[cfg(feature = "postgres")]
-fn execution_error(error: &crate::postgres::Error) -> async_graphql::Error {
-    let code = match error {
-        crate::postgres::Error::PermissionCheck => "permission-error",
-        crate::postgres::Error::Parameter { .. } => "data-exception",
+fn execution_error(error: &crate::postgres::Error, expose: bool) -> async_graphql::Error {
+    let sqlstate = match error {
         crate::postgres::Error::Database(sqlx::Error::Database(db)) => {
-            match db.code().as_deref().map(|c| &c[..2.min(c.len())]) {
-                Some("23") => "constraint-violation",
-                Some("22") => "data-exception",
-                _ => "unexpected",
-            }
+            db.code().map(|code| code.into_owned())
         }
-        crate::postgres::Error::Statement(_) | crate::postgres::Error::Database(_) => "unexpected",
+        _ => None,
     };
-    coded(error.to_string(), code)
+    let (code, message) = match error {
+        crate::postgres::Error::PermissionCheck => (
+            "permission-error",
+            crate::postgres::PERMISSION_CHECK_MESSAGE,
+        ),
+        crate::postgres::Error::Parameter { .. } => {
+            ("data-exception", "a value of the request is invalid")
+        }
+        _ => match sqlstate.as_deref().and_then(|code| code.get(..2)) {
+            Some("23") => (
+                "constraint-violation",
+                "the request violates a database constraint",
+            ),
+            Some("22") => ("data-exception", "a value of the request is invalid"),
+            _ => ("unexpected", "the database could not run the request"),
+        },
+    };
+    let mut detail = async_graphql::indexmap::IndexMap::new();
+    detail.insert(Name::new("message"), Value::String(error.to_string()));
+    if let Some(sqlstate) = sqlstate {
+        detail.insert(Name::new("sqlstate"), Value::String(sqlstate));
+    }
+    internal(coded(message, code), expose, Value::Object(detail))
 }
 
 struct Document<'a> {
@@ -849,9 +1043,63 @@ struct Document<'a> {
     text: String,
     definitions: Vec<String>,
     variables: serde_json::Map<String, Json>,
-    omit_null: bool,
+    nulls: Nulls<'a>,
     #[cfg(feature = "postgres")]
     has_table_rest: bool,
+}
+
+struct Provided(BTreeSet<Name>);
+
+#[derive(Clone, Copy)]
+enum Nulls<'a> {
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    Keep,
+    Explicit(&'a async_graphql::Context<'a>),
+}
+
+type Syntax = async_graphql::parser::types::Field;
+
+fn omitted(ctx: &async_graphql::Context<'_>, syntax: &Syntax, argument: &str) -> bool {
+    let Some(async_graphql_value::Value::Variable(name)) =
+        syntax.get_argument(argument).map(|value| &value.node)
+    else {
+        return false;
+    };
+    ctx.data_opt::<Provided>()
+        .is_none_or(|provided| !provided.0.contains(name))
+        && ctx
+            .query_env
+            .operation
+            .node
+            .variable_definitions
+            .iter()
+            .any(|definition| {
+                &definition.node.name.node == name && definition.node.default_value.is_none()
+            })
+}
+
+fn syntax_fields<'a>(ctx: &'a async_graphql::Context<'a>, field: &'a Syntax) -> Vec<&'a Syntax> {
+    use async_graphql::parser::types::Selection;
+    let mut fields = Vec::new();
+    let mut pending = vec![field.selection_set.node.items.iter()];
+    while let Some(items) = pending.last_mut() {
+        match items.next().map(|selection| &selection.node) {
+            Some(Selection::Field(field)) => fields.push(&field.node),
+            Some(Selection::FragmentSpread(spread)) => {
+                if let Some(fragment) = ctx.query_env.fragments.get(&spread.node.fragment_name.node)
+                {
+                    pending.push(fragment.node.selection_set.node.items.iter());
+                }
+            }
+            Some(Selection::InlineFragment(fragment)) => {
+                pending.push(fragment.node.selection_set.node.items.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    fields
 }
 
 impl Document<'_> {
@@ -861,6 +1109,7 @@ impl Document<'_> {
         field: &SelectionField<'_>,
         child: Option<&str>,
         target: Option<&str>,
+        syntax: Option<&Syntax>,
     ) -> async_graphql::Result<()> {
         let name = field.name();
         match (field.alias(), target) {
@@ -870,8 +1119,11 @@ impl Document<'_> {
             (None, None) => self.text.push_str(name),
         }
         let mut arguments = field.arguments()?;
-        if self.omit_null {
-            arguments.retain(|(_, value)| *value != Value::Null);
+        if let Nulls::Explicit(ctx) = self.nulls {
+            arguments.retain(|(name, value)| {
+                *value != Value::Null
+                    || syntax.is_some_and(|syntax| !omitted(ctx, syntax, name.as_str()))
+            });
         }
         if !arguments.is_empty() {
             let types = self
@@ -893,7 +1145,7 @@ impl Document<'_> {
             self.text.push(')');
         }
         if let Some(child) = child {
-            self.selection_body(child, std::slice::from_ref(field))?;
+            self.selection_body(child, std::slice::from_ref(field), syntax)?;
         }
         Ok(())
     }
@@ -910,11 +1162,12 @@ impl Document<'_> {
         &mut self,
         parent: &str,
         fields: &[SelectionField<'_>],
+        syntax: Option<&Syntax>,
     ) -> async_graphql::Result<()> {
         self.text.push_str(" {");
         let start = self.text.len();
         for field in fields {
-            self.selection(parent, field)?;
+            self.selection(parent, field, syntax.filter(|_| fields.len() == 1))?;
         }
         if self.text.len() == start {
             self.text.push_str(" __typename");
@@ -923,8 +1176,17 @@ impl Document<'_> {
         Ok(())
     }
 
-    fn selection(&mut self, parent: &str, field: &SelectionField<'_>) -> async_graphql::Result<()> {
-        for item in field.selection_set() {
+    fn selection(
+        &mut self,
+        parent: &str,
+        field: &SelectionField<'_>,
+        syntax: Option<&Syntax>,
+    ) -> async_graphql::Result<()> {
+        let syntax = match (self.nulls, syntax) {
+            (Nulls::Explicit(ctx), Some(syntax)) => syntax_fields(ctx, syntax),
+            _ => Vec::new(),
+        };
+        for (index, item) in field.selection_set().enumerate() {
             let name = item.name();
             if name == "__typename" {
                 continue;
@@ -940,7 +1202,7 @@ impl Document<'_> {
             }
             let child = self.catalog.children.get(&key).map(String::as_str);
             self.text.push(' ');
-            self.field(parent, &item, child, None)?;
+            self.field(parent, &item, child, None, syntax.get(index).copied())?;
         }
         Ok(())
     }
@@ -978,10 +1240,10 @@ fn render(
         text: String::new(),
         definitions: Vec::new(),
         variables: serde_json::Map::new(),
-        omit_null: false,
+        nulls: Nulls::Keep,
         has_table_rest: false,
     };
-    document.field(parent, field, child, None)?;
+    document.field(parent, field, child, None, None)?;
     let has_table_rest = document.has_table_rest;
     let (text, variables) = document.finish(operation);
     Ok((text, variables, has_table_rest))
@@ -991,6 +1253,8 @@ fn render(
 struct State {
     #[cfg(feature = "postgres")]
     transaction: Option<Transaction<'static, Postgres>>,
+    #[cfg(feature = "postgres")]
+    read_only: bool,
     failed: bool,
     keys: BTreeSet<String>,
 }
@@ -1064,6 +1328,7 @@ async fn subscribe<'a>(
             "validation-failed",
         ));
     }
+    let permit = SubscriptionLimit::acquire(ctx)?;
     let subscriptions = ctx.data::<crate::postgres::Subscriptions>()?;
     let field = shared
         .schema
@@ -1080,15 +1345,16 @@ async fn subscribe<'a>(
     let subscription = subscriptions
         .subscribe(&shared.role, &field.compiled)
         .await
-        .map_err(|e| execution_error(&e))?;
+        .map_err(|e| execution_error(&e, shared.internal_errors))?;
+    let expose = shared.internal_errors;
     Ok(futures_util::stream::unfold(
-        subscription,
-        |mut subscription| async move {
+        (subscription, permit),
+        move |(mut subscription, permit)| async move {
             let item = match subscription.next().await? {
                 Ok(value) => Ok(owned(value).unwrap_or(FieldValue::NULL)),
-                Err(error) => Err(execution_error(&error)),
+                Err(error) => Err(execution_error(&error, expose)),
             };
-            Some((item, subscription))
+            Some((item, (subscription, permit)))
         },
     ))
 }
@@ -1119,6 +1385,28 @@ fn subscription_field(shared: &Arc<Shared>, root: &Root) -> SubscriptionField {
 }
 
 #[cfg(feature = "postgres")]
+async fn begin(
+    pool: &PgPool,
+    options: &Options,
+    snapshot: bool,
+) -> Result<Transaction<'static, Postgres>, crate::postgres::Error> {
+    let mut transaction = pool.begin().await?;
+    if snapshot {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+    }
+    if let Some(timeout) = options.statement_timeout {
+        let millis = timeout.as_nanos().div_ceil(1_000_000).max(1);
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(format!("{millis}ms"))
+            .execute(&mut *transaction)
+            .await?;
+    }
+    Ok(transaction)
+}
+
+#[cfg(feature = "postgres")]
 async fn resolve_root(
     shared: &Shared,
     root: &Root,
@@ -1135,14 +1423,29 @@ async fn resolve_root(
         let Some(field) = fields.into_iter().next() else {
             return Ok(None);
         };
-        let mut conn = pool
-            .acquire()
-            .await
-            .map_err(|e| execution_error(&e.into()))?;
-        let value = crate::postgres::fetch(&mut conn, &field.compiled)
-            .await
-            .map_err(|e| execution_error(&e))?;
-        drop(conn);
+        let failed = |e: crate::postgres::Error| execution_error(&e, shared.internal_errors);
+        let value = if shared.options.query_snapshot {
+            let mut state = ctx.data::<Arc<Slot>>()?.state.lock().await;
+            if state.transaction.is_none() {
+                state.transaction = Some(begin(pool, &shared.options, true).await.map_err(failed)?);
+                state.read_only = true;
+            }
+            crate::postgres::fetch(state.transaction.as_mut().unwrap(), &field.compiled)
+                .await
+                .map_err(failed)?
+        } else if shared.options.statement_timeout.is_some() {
+            let mut transaction = begin(pool, &shared.options, false).await.map_err(failed)?;
+            let value = crate::postgres::fetch(&mut transaction, &field.compiled)
+                .await
+                .map_err(failed)?;
+            transaction.commit().await.map_err(|e| failed(e.into()))?;
+            value
+        } else {
+            let mut conn = pool.acquire().await.map_err(|e| failed(e.into()))?;
+            crate::postgres::fetch(&mut conn, &field.compiled)
+                .await
+                .map_err(failed)?
+        };
         if has_table_rest {
             rest_source::prepare_table(shared, ctx, &root.definition.ty.node, &value, session)
                 .await?;
@@ -1159,21 +1462,108 @@ async fn resolve_root(
             let Some(field) = fields.into_iter().next() else {
                 return Ok(None);
             };
+            if has_table_rest && !is_last_root(ctx.ctx) {
+                return Err(coded(
+                    "a mutation selects table-to-REST fields in its last root field only: their requests follow the commit",
+                    "validation-failed",
+                ));
+            }
             if state.transaction.is_none() {
-                state.transaction =
-                    Some(pool.begin().await.map_err(|e| execution_error(&e.into()))?);
+                state.transaction = Some(
+                    begin(pool, &shared.options, false)
+                        .await
+                        .map_err(|e| execution_error(&e, shared.internal_errors))?,
+                );
             }
             let transaction = state.transaction.as_mut().unwrap();
             let value = crate::postgres::fetch(transaction, &field.compiled)
                 .await
-                .map_err(|e| execution_error(&e))?;
+                .map_err(|e| execution_error(&e, shared.internal_errors))?;
             if has_table_rest {
+                let failed = !ctx
+                    .ctx
+                    .query_env
+                    .errors
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty();
+                if failed {
+                    return Err(coded(
+                        "the mutation is rolled back: an earlier field failed",
+                        "unexpected",
+                    ));
+                }
+                if let Some(transaction) = state.transaction.take() {
+                    transaction
+                        .commit()
+                        .await
+                        .map_err(|e| execution_error(&e.into(), shared.internal_errors))?;
+                }
                 rest_source::prepare_table(shared, ctx, &root.definition.ty.node, &value, session)
                     .await?;
             }
             Ok(owned(value))
         })
         .await
+}
+
+#[cfg(feature = "postgres")]
+fn included(
+    ctx: &async_graphql::Context<'_>,
+    directives: &[async_graphql::Positioned<async_graphql::parser::types::Directive>],
+) -> bool {
+    directives.iter().all(|directive| {
+        let skip = match directive.node.name.node.as_str() {
+            "skip" => true,
+            "include" => false,
+            _ => return true,
+        };
+        let condition = match directive.node.get_argument("if").map(|value| &value.node) {
+            Some(async_graphql_value::Value::Boolean(value)) => Some(*value),
+            Some(async_graphql_value::Value::Variable(name)) => {
+                match ctx.query_env.variables.get(name) {
+                    Some(Value::Boolean(value)) => Some(*value),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        condition.is_none_or(|condition| condition != skip)
+    })
+}
+
+#[cfg(feature = "postgres")]
+fn is_last_root(ctx: &async_graphql::Context<'_>) -> bool {
+    use async_graphql::parser::types::Selection;
+    let mut last = None;
+    let mut pending = vec![ctx.query_env.operation.node.selection_set.node.items.iter()];
+    while let Some(items) = pending.last_mut() {
+        match items.next().map(|selection| &selection.node) {
+            Some(Selection::Field(field)) => {
+                if included(ctx, &field.node.directives) {
+                    last = Some(field.node.response_key().node.as_str());
+                }
+            }
+            Some(Selection::FragmentSpread(spread)) => {
+                if included(ctx, &spread.node.directives)
+                    && let Some(fragment) =
+                        ctx.query_env.fragments.get(&spread.node.fragment_name.node)
+                {
+                    pending.push(fragment.node.selection_set.node.items.iter());
+                }
+            }
+            Some(Selection::InlineFragment(fragment)) => {
+                if included(ctx, &fragment.node.directives) {
+                    pending.push(fragment.node.selection_set.node.items.iter());
+                }
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    let field = ctx.field();
+    last == Some(field.alias().unwrap_or(field.name()))
 }
 
 fn root_field(shared: &Arc<Shared>, root: &Root) -> Option<Field> {
@@ -1222,15 +1612,56 @@ fn table_field(shared: &Arc<Shared>, root: &Root) -> Field {
     field
 }
 
-struct Execution;
+struct Execution {
+    internal_errors: bool,
+    max_root_fields: Option<usize>,
+}
 
 impl ExtensionFactory for Execution {
     fn create(&self) -> Arc<dyn Extension> {
-        Arc::new(ExecutionExtension)
+        Arc::new(ExecutionExtension {
+            internal_errors: self.internal_errors,
+            max_root_fields: self.max_root_fields,
+        })
     }
 }
 
-struct ExecutionExtension;
+struct ExecutionExtension {
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    internal_errors: bool,
+    max_root_fields: Option<usize>,
+}
+
+fn root_fields(
+    document: &async_graphql::parser::types::ExecutableDocument,
+    operation: &async_graphql::parser::types::OperationDefinition,
+) -> usize {
+    use async_graphql::parser::types::Selection;
+    let mut count = 0;
+    let mut spreads = 0;
+    let mut pending = vec![operation.selection_set.node.items.iter()];
+    while let Some(items) = pending.last_mut() {
+        match items.next().map(|selection| &selection.node) {
+            Some(Selection::Field(_)) => count += 1,
+            Some(Selection::FragmentSpread(spread)) => {
+                spreads += 1;
+                if spreads > MAX_ROOT_SPREADS {
+                    return usize::MAX;
+                }
+                if let Some(fragment) = document.fragments.get(&spread.node.fragment_name.node) {
+                    pending.push(fragment.node.selection_set.node.items.iter());
+                }
+            }
+            Some(Selection::InlineFragment(fragment)) => {
+                pending.push(fragment.node.selection_set.node.items.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    count
+}
 
 #[async_trait::async_trait]
 impl Extension for ExecutionExtension {
@@ -1241,6 +1672,7 @@ impl Extension for ExecutionExtension {
         next: NextPrepareRequest<'_>,
     ) -> ServerResult<Request> {
         let operation_name = request.operation_name.clone();
+        let max_root_fields = self.max_root_fields;
         let definitions: Vec<(Name, Option<Value>, bool)> = {
             let document = request.parsed_query()?;
             let operation = match &document.operations {
@@ -1251,6 +1683,15 @@ impl Extension for ExecutionExtension {
                     None => None,
                 },
             };
+            if let (Some(max), Some(operation)) = (max_root_fields, operation)
+                && root_fields(document, &operation.node) > max
+            {
+                return Err(coded(
+                    format!("the operation selects more than {max} root fields"),
+                    "validation-failed",
+                )
+                .into_server_error(operation.pos));
+            }
             operation
                 .map(|operation| {
                     operation
@@ -1268,6 +1709,8 @@ impl Extension for ExecutionExtension {
                 })
                 .unwrap_or_default()
         };
+        let provided = Provided(request.variables.keys().cloned().collect());
+        request = request.data(provided);
         for (name, default, nullable) in definitions {
             if request.variables.contains_key(&name) {
                 continue;
@@ -1305,12 +1748,15 @@ impl Extension for ExecutionExtension {
         }
         #[cfg(feature = "postgres")]
         if let Some(transaction) = transaction {
-            if response.errors.is_empty() {
+            if state.read_only {
+                let _ = transaction.rollback().await;
+            } else if response.errors.is_empty() {
                 if let Err(error) = transaction.commit().await {
                     response.data = Value::Null;
-                    response
-                        .errors
-                        .push(ServerError::new(error.to_string(), None));
+                    response.errors.push(
+                        execution_error(&error.into(), self.internal_errors)
+                            .into_server_error(Default::default()),
+                    );
                 }
             } else {
                 response.data = Value::Null;

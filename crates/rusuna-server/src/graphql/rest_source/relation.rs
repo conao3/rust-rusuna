@@ -290,13 +290,13 @@ async fn resolve(
         text: String::new(),
         definitions: Vec::new(),
         variables: serde_json::Map::new(),
-        omit_null: false,
+        nulls: Nulls::Keep,
         has_table_rest: false,
     };
     let relation =
         &shared.schema.rest_catalog().relations[&(parent.into(), fields[0].name().into())];
     for field in fields {
-        document.field(parent, field, Some(&relation.target), None)?;
+        document.field(parent, field, Some(&relation.target), None, None)?;
         document.text.push(' ');
     }
     let has_table_rest = document.has_table_rest;
@@ -336,14 +336,21 @@ async fn resolve(
                     .data::<PgPool>()?
                     .acquire()
                     .await
-                    .map_err(|error| execution_error(&error.into()))?;
+                    .map_err(|error| execution_error(&error.into(), shared.internal_errors))?;
                 &mut acquired
             }
         };
         shared
             .rest
             .multiplexed
-            .fetch(connection, &compiled, relation, &params, &mut results)
+            .fetch(
+                connection,
+                &compiled,
+                relation,
+                &params,
+                &mut results,
+                shared.internal_errors,
+            )
             .await?;
     }
     Ok((results, has_table_rest))
@@ -362,6 +369,7 @@ impl MultiplexedCache {
         relation: &RestRelation,
         params: &[(usize, Vec<rusuna::Value>)],
         results: &mut [Outcome],
+        expose: bool,
     ) -> async_graphql::Result<()> {
         let cached = self
             .0
@@ -378,7 +386,7 @@ impl MultiplexedCache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove_if_same(&compiled.sql, &cached);
-                return Err(execution_error(&error));
+                return Err(execution_error(&error, expose));
             }
         };
         let mut positions = Vec::new();
@@ -397,7 +405,7 @@ impl MultiplexedCache {
             let values = prepared
                 .fetch(connection, arguments)
                 .await
-                .map_err(|error| execution_error(&error))?;
+                .map_err(|error| execution_error(&error, expose))?;
             for (&index, value) in positions.iter().zip(values) {
                 let value = if relation.list {
                     value

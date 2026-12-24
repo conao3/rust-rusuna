@@ -2413,6 +2413,323 @@ leanfran::lean! {
       | some permission =>
         have names := List.find?_some found
         exact ⟨permission, List.mem_of_find?_eq_some found, by simpa [Bool.and_eq_true] using names⟩
+    mutual
+    def predicateColumns (name : String) : Predicate → List (String × String)
+      | .compare field _ _ | .member field _ _ | .isNull field _ => [(name, field)]
+      | .and es | .or es => predicatesColumns name es
+      | .not e => predicateColumns name e
+      | .exists scan _ _ => scanColumns scan
+    def predicatesColumns (name : String) : List Predicate → List (String × String)
+      | [] => []
+      | e :: es => predicateColumns name e ++ predicatesColumns name es
+    def scanColumns : Scan → List (String × String)
+      | .mk name _ e order _ _ => predicateColumns name e ++ order.map (fun o => (name, o.1))
+    end
+
+    mutual
+    def nodeColumns (name : String) : Node → List (String × String)
+      | .column _ leaf => leafReads name leaf
+      | .group _ children => nodesColumns name children
+      | .nodes _ order _ children => order.map (fun o => (name, o.1)) ++ nodesColumns name children
+      | .relation _ _ scan _ _ children => scanColumns scan ++ nodesColumns scan.name children
+    def nodesColumns (name : String) : List Node → List (String × String)
+      | [] => []
+      | n :: ns => nodeColumns name n ++ nodesColumns name ns
+    end
+
+    def scanAuthorized (schema : Schema) (session : Session) (scan : Scan) : Bool :=
+      (findTable schema scan.name).any (fun table => sourceDeclared schema table scan.source) &&
+        match roleCondition schema session scan.name with
+        | .error _ => false
+        | .ok condition => (predicateScans condition).all (scanPermitted schema session)
+
+    def queryAuthorized (schema : Schema) (session : Session) (query : Query) : Bool :=
+      if session.role == "admin" then queryPermitted schema session query else
+      (allScans query).all (scanAuthorized schema session) &&
+        (scanColumns query.scan ++ nodesColumns query.scan.name query.children).all
+          (fun c => columnPermitted schema session c.1 c.2)
+
+    def yields (result : Except Error α) (accepted : α → Bool) : Bool :=
+      match result with
+      | .ok value => accepted value
+      | .error _ => false
+
+    theorem yields_map (result : Except Error α) (f : α → β) (accepted : β → Bool) :
+        yields (result.map f) accepted = yields result (fun value => accepted (f value)) := by
+      cases result <;> rfl
+
+    theorem yields_pair (first : Except Error α) (second : Except Error β) (f : α → β → γ)
+        (accepted : γ → Bool) (p : α → Bool) (q : β → Bool)
+        (h : ∀ a b, accepted (f a b) = (p a && q b)) :
+        yields (do return f (← first) (← second)) accepted = (yields first p && yields second q) := by
+      cases first <;> cases second <;> simp [yields, bind, Except.bind, pure, Except.pure, h]
+
+    theorem addPermission_accepts (schema : Schema) (session : Session) (scan : Scan) :
+        yields (addPermission schema session scan) (fun out => (scanTree out).all (scanPermitted schema session)) =
+          (scanAuthorized schema session scan && (predicateScans scan.conds).all (scanPermitted schema session)) := by
+      obtain ⟨name, source, conds, order, limit, offset⟩ := scan
+      simp only [addPermission_condition, scanAuthorized, Scan.name, Scan.source, Scan.conds]
+      cases hc : roleCondition schema session name with
+      | error => simp [Except.map, yields]
+      | ok condition =>
+        have hj : hasConjunct condition (.and [conds, condition]) = true := by simp [hasConjunct_iff]
+        have hp : scanPermitted schema session (.mk name source (.and [conds, condition]) order limit offset) =
+            (findTable schema name).any (fun table => sourceDeclared schema table source) := by
+          simp only [scanPermitted, Scan.name, Scan.source, Scan.conds, hc, hj]
+          cases findTable schema name <;> simp
+        simp only [Except.map, yields, scanTree, Scan.conds, Scan.order, Scan.limit, Scan.offset, List.all_cons, hp, predicateScans, predicatesScans,
+          List.all_append, List.append_nil]
+        ac_rfl
+
+    mutual
+    theorem guardPredicate_accepts (schema : Schema) (session : Session) (role : session.role ≠ "admin") (e : Predicate) :
+        yields (guardPredicate schema session e) (fun out => (predicateScans out).all (scanPermitted schema session)) =
+          (predicateScans e).all (scanAuthorized schema session) := by
+      cases e with
+      | compare | member | isNull => rfl
+      | and es | or es =>
+        simp only [guardPredicate, yields_map, predicateScans]
+        exact guardPredicates_accepts schema session role es
+      | not e =>
+        simp only [guardPredicate, yields_map, predicateScans]
+        exact guardPredicate_accepts schema session role e
+      | «exists» scan ps cs =>
+        obtain ⟨name, source, conds, order, limit, offset⟩ := scan
+        have ih := guardScan_accepts schema session role ⟨name, source, conds, order, limit, offset⟩
+        simp only [guardPredicate, yields_map]
+        rw [show predicateScans (.exists (.mk name source conds order limit offset) ps cs) =
+          scanTree (.mk name source conds order limit offset) from rfl, ← ih]
+        congr 1
+        funext out
+        cases out
+        rfl
+    theorem guardPredicates_accepts (schema : Schema) (session : Session) (role : session.role ≠ "admin") (es : List Predicate) :
+        yields (guardPredicates schema session es) (fun out => (predicatesScans out).all (scanPermitted schema session)) =
+          (predicatesScans es).all (scanAuthorized schema session) := by
+      cases es with
+      | nil => rfl
+      | cons e es =>
+        simp only [guardPredicates, predicatesScans, List.all_append]
+        rw [← guardPredicate_accepts schema session role e, ← guardPredicates_accepts schema session role es]
+        exact yields_pair _ _ _ _ _ _ (fun a b => by simp [predicatesScans])
+    theorem guardScan_accepts (schema : Schema) (session : Session) (role : session.role ≠ "admin") (scan : Scan) :
+        yields (guardScan schema session scan) (fun out => (scanTree out).all (scanPermitted schema session)) =
+          (scanTree scan).all (scanAuthorized schema session) := by
+      obtain ⟨name, source, conds, order, limit, offset⟩ := scan
+      have ih := guardPredicate_accepts schema session role conds
+      simp only [guardScan, scanTree, Scan.conds, List.all_cons]
+      rw [← ih]
+      cases guardPredicate schema session conds with
+      | error => simp [bind, Except.bind, yields]
+      | ok out => exact addPermission_accepts schema session ⟨name, source, out, order, limit, offset⟩
+    end
+
+    theorem listScan_tree (kind : Kind) (cap : Option Nat) (schema : Schema) (session : Session) (scan : Scan) :
+        (scanTree (listScan kind cap scan)).all (scanPermitted schema session) =
+          (scanTree scan).all (scanPermitted schema session) := by
+      unfold listScan
+      split <;> rfl
+
+    theorem listChildren_scans (kind : Kind) (cap : Option Nat) (children : List Node) :
+        nodesScans (listChildren kind cap children) = nodesScans children := by
+      unfold listChildren
+      split
+      . induction children with
+        | nil => rfl
+        | cons n ns ih => cases n <;> simp only [List.map_cons, nodesScans, ih] <;> rfl
+      . rfl
+
+    mutual
+    theorem guardNode_accepts (schema : Schema) (session : Session) (role : session.role ≠ "admin") (n : Node) :
+        yields (guardNode schema session n) (fun out => ((nodeScans out).flatMap scanTree).all (scanPermitted schema session)) =
+          ((nodeScans n).flatMap scanTree).all (scanAuthorized schema session) := by
+      cases n with
+      | column => rfl
+      | group _ ns | nodes _ _ _ ns =>
+        simp only [guardNode, yields_map, nodeScans]
+        exact guardNodes_accepts schema session role ns
+      | relation alias kind scan ps cs ns =>
+        simp only [guardNode, nodeScans, List.flatMap_cons, List.all_append]
+        rw [← guardScan_accepts schema session role scan, ← guardNodes_accepts schema session role ns]
+        exact yields_pair _ _ _ _ _ _ (fun a b => by
+          simp only [nodeScans, List.flatMap_cons, List.all_append, listScan_tree, listChildren_scans])
+    theorem guardNodes_accepts (schema : Schema) (session : Session) (role : session.role ≠ "admin") (ns : List Node) :
+        yields (guardNodes schema session ns) (fun out => ((nodesScans out).flatMap scanTree).all (scanPermitted schema session)) =
+          ((nodesScans ns).flatMap scanTree).all (scanAuthorized schema session) := by
+      cases ns with
+      | nil => rfl
+      | cons n ns =>
+        simp only [guardNodes, nodesScans, List.flatMap_append, List.all_append]
+        rw [← guardNode_accepts schema session role n, ← guardNodes_accepts schema session role ns]
+        exact yields_pair _ _ _ _ _ _ (fun a b => by simp only [nodesScans, List.flatMap_append, List.all_append])
+    end
+
+    theorem guardQuery_accepts (schema : Schema) (session : Session) (role : session.role ≠ "admin") (query : Query) :
+        yields (guardQuery schema session query) (fun out => (allScans out).all (scanPermitted schema session)) =
+          (allScans query).all (scanAuthorized schema session) := by
+      simp only [guardQuery, allScans, queryScans, List.flatMap_cons, List.all_append]
+      rw [← guardScan_accepts schema session role query.scan, ← guardNodes_accepts schema session role query.children]
+      exact yields_pair _ _ _ _ _ _ (fun a b => by simp only [listScan_tree, listChildren_scans])
+
+    mutual
+    theorem guardPredicate_reads (schema : Schema) (session : Session) (name : String) (e out : Predicate)
+        (h : guardPredicate schema session e = .ok out) : predicateReads name out = predicateColumns name e := by
+      cases e <;> simp only [guardPredicate, Except.map] at h
+      all_goals repeat' first | split at h | cases h
+      all_goals simp only [predicateReads, predicateColumns]
+      all_goals first
+        | exact guardPredicates_reads _ _ _ _ _ (by assumption)
+        | exact guardPredicate_reads _ _ _ _ _ (by assumption)
+        | exact guardScan_reads _ _ _ _ (by assumption)
+    theorem guardPredicates_reads (schema : Schema) (session : Session) (name : String) (es out : List Predicate)
+        (h : guardPredicates schema session es = .ok out) : predicatesReads name out = predicatesColumns name es := by
+      cases es <;> simp only [guardPredicates, bind, Except.bind, pure, Except.pure] at h
+      all_goals repeat' first | split at h | cases h
+      all_goals simp only [predicatesReads, predicatesColumns]
+      rw [guardPredicate_reads _ _ _ _ _ (by assumption), guardPredicates_reads _ _ _ _ _ (by assumption)]
+    theorem guardScan_reads (schema : Schema) (session : Session) (scan out : Scan)
+        (h : guardScan schema session scan = .ok out) : scanReads out = scanColumns scan := by
+      obtain ⟨name, source, conds, order, limit, offset⟩ := scan
+      simp only [guardScan, addPermission, bind, Except.bind, pure, Except.pure] at h
+      repeat' first | split at h | cases h
+      simp only [appendCondition, scanReads, scanColumns, Scan.name, Scan.conds, Scan.order]
+      rw [guardPredicate_reads _ _ _ _ _ (by assumption)]
+    end
+
+    theorem guardScan_name (schema : Schema) (session : Session) (scan out : Scan)
+        (h : guardScan schema session scan = .ok out) : out.name = scan.name := by
+      obtain ⟨name, source, conds, order, limit, offset⟩ := scan
+      simp only [guardScan, addPermission, bind, Except.bind, pure, Except.pure] at h
+      repeat' first | split at h | cases h
+      rfl
+
+    theorem listScan_name (kind : Kind) (cap : Option Nat) (scan : Scan) : (listScan kind cap scan).name = scan.name := by
+      unfold listScan
+      split <;> rfl
+
+    theorem listScan_reads (kind : Kind) (cap : Option Nat) (scan : Scan) : scanReads (listScan kind cap scan) = scanReads scan := by
+      obtain ⟨name, source, conds, order, limit, offset⟩ := scan
+      unfold listScan
+      split
+      . simp only [limitScan, Scan.name, Scan.source, Scan.conds, Scan.order, Scan.offset]
+        cases conds with
+        | and es => rcases es with _ | ⟨a, _ | ⟨b, _ | ⟨c, d⟩⟩⟩ <;> simp only [scanReads]
+        | _ => simp only [scanReads]
+      . rfl
+
+    theorem listChildren_reads (kind : Kind) (cap : Option Nat) (name : String) (children : List Node) :
+        nodesReads name (listChildren kind cap children) = nodesReads name children := by
+      unfold listChildren
+      split
+      . induction children with
+        | nil => rfl
+        | cons n ns ih => cases n <;> simp only [List.map_cons, nodesReads, ih] <;> rfl
+      . rfl
+
+    mutual
+    theorem guardNode_reads (schema : Schema) (session : Session) (name : String) (n out : Node)
+        (h : guardNode schema session n = .ok out) : nodeReads name out = nodeColumns name n := by
+      cases n <;> simp only [guardNode, Except.map, bind, Except.bind, pure, Except.pure] at h
+      all_goals repeat' first | split at h | cases h
+      all_goals simp only [nodeReads, nodeColumns]
+      all_goals first
+        | rw [guardNodes_reads _ _ _ _ _ (by assumption)]
+        | rw [listScan_reads, listScan_name, listChildren_reads, guardScan_name _ _ _ _ (by assumption),
+            guardScan_reads _ _ _ _ (by assumption), guardNodes_reads _ _ _ _ _ (by assumption)]
+    theorem guardNodes_reads (schema : Schema) (session : Session) (name : String) (ns out : List Node)
+        (h : guardNodes schema session ns = .ok out) : nodesReads name out = nodesColumns name ns := by
+      cases ns <;> simp only [guardNodes, bind, Except.bind, pure, Except.pure] at h
+      all_goals repeat' first | split at h | cases h
+      all_goals simp only [nodesReads, nodesColumns]
+      rw [guardNode_reads _ _ _ _ _ (by assumption), guardNodes_reads _ _ _ _ _ (by assumption)]
+    end
+
+    theorem withinLimit_cap (cap limit : Option Nat) : withinLimit cap (capLimit cap limit) = true := by
+      cases cap <;> cases limit <;> simp [withinLimit, capLimit, Nat.min_le_right]
+
+    theorem listLimits_within (schema : Schema) (session : Session) (kind : Kind) (scan : Scan) (children : List Node) :
+        (listLimits kind (listScan kind (permissionLimit schema session scan.name) scan)
+          (listChildren kind (permissionLimit schema session scan.name) children)).all
+            (fun site => withinLimit (permissionLimit schema session site.1) site.2) = true := by
+      cases kind with
+      | object => rfl
+      | array => simp [listLimits, listScan, limitScan, Scan.name, Scan.limit, withinLimit_cap]
+      | aggregate =>
+        simp only [listLimits, listScan, listChildren]
+        induction children with
+        | nil => rfl
+        | cons n ns ih => cases n <;> simp_all [limitNodes, nodesLimit, withinLimit_cap]
+
+    theorem listChildren_nested (kind : Kind) (cap : Option Nat) (children : List Node) :
+        nodesLimits (listChildren kind cap children) = nodesLimits children := by
+      unfold listChildren
+      split
+      . induction children with
+        | nil => rfl
+        | cons n ns ih => cases n <;> simp only [List.map_cons, nodesLimits, ih] <;> rfl
+      . rfl
+
+    mutual
+    theorem guardNode_limits (schema : Schema) (session : Session) (n out : Node) (h : guardNode schema session n = .ok out) :
+        (nodeLimits out).all (fun site => withinLimit (permissionLimit schema session site.1) site.2) = true := by
+      cases n <;> simp only [guardNode, Except.map, bind, Except.bind, pure, Except.pure] at h
+      all_goals repeat' first | split at h | cases h
+      all_goals simp only [nodeLimits]
+      all_goals first
+        | rfl
+        | exact guardNodes_limits _ _ _ _ (by assumption)
+        | (rw [List.all_append, listChildren_nested, guardNodes_limits _ _ _ _ (by assumption),
+            ← guardScan_name _ _ _ _ (by assumption), listLimits_within]; rfl)
+    theorem guardNodes_limits (schema : Schema) (session : Session) (ns out : List Node) (h : guardNodes schema session ns = .ok out) :
+        (nodesLimits out).all (fun site => withinLimit (permissionLimit schema session site.1) site.2) = true := by
+      cases ns <;> simp only [guardNodes, bind, Except.bind, pure, Except.pure] at h
+      all_goals repeat' first | split at h | cases h
+      . rfl
+      . simp only [nodesLimits]
+        rw [List.all_append, guardNode_limits _ _ _ _ (by assumption), guardNodes_limits _ _ _ _ (by assumption)]
+        rfl
+    end
+
+    theorem guardQuery_valid (schema : Schema) (session : Session) (query out : Query) (h : guardQuery schema session query = .ok out) :
+        queryLimited schema session out = true ∧
+          queryReads out = scanColumns query.scan ++ nodesColumns query.scan.name query.children := by
+      simp only [guardQuery, bind, Except.bind, pure, Except.pure] at h
+      repeat' first | split at h | cases h
+      constructor
+      . simp only [queryLimited, queryLimits]
+        rw [List.all_append, listChildren_nested, guardNodes_limits _ _ _ _ (by assumption),
+          ← guardScan_name _ _ _ _ (by assumption), listLimits_within]
+        simp
+      . simp only [queryReads]
+        rw [listScan_reads, listScan_name, listChildren_reads, guardScan_name _ _ _ _ (by assumption),
+          guardScan_reads _ _ _ _ (by assumption), guardNodes_reads _ _ _ _ _ (by assumption)]
+
+    theorem resolve_accepts (schema : Schema) (session : Session) (root : Selection) :
+        (resolve schema session root).isOk =
+          yields (resolveSelection (visibleSchema schema session.role) root) (queryAuthorized schema session) := by
+      simp only [resolve]
+      cases resolveSelection (visibleSchema schema session.role) root with
+      | error => rfl
+      | ok query =>
+        by_cases role : session.role = "admin"
+        . simp only [bind, Except.bind, role, beq_self_eq_true, ↓reduceIte, yields, queryAuthorized, queryLimited, Bool.true_or, Bool.and_true]
+          split <;> simp_all [Except.isOk, Except.toBool, pure, Except.pure]
+        . have accepted := guardQuery_accepts schema session role query
+          simp only [bind, Except.bind, yields, queryAuthorized, beq_iff_eq, role, ↓reduceIte] at accepted ⊢
+          rw [← accepted]
+          cases guarded : guardQuery schema session query with
+          | error => rfl
+          | ok out =>
+            have valid := guardQuery_valid schema session query out guarded
+            simp only [queryPermitted, valid.1, valid.2, Bool.and_true]
+            split <;> simp_all [Except.isOk, Except.toBool, pure, Except.pure]
+
+    theorem run_accepts (schema : Schema) (session : Session) (root : Selection) :
+        (run schema session root).isOk =
+          yields (resolveSelection (visibleSchema schema session.role) root) (queryAuthorized schema session) := by
+      rw [← resolve_accepts]
+      exact success_map _ _
+
     inductive WriteKind where
       | insert | update | delete
       deriving DecidableEq, Repr
@@ -2873,16 +3190,31 @@ leanfran::lean! {
         | .rows _ children => ((nodesScans children).flatMap scanTree).any (·.name == plan.target)
 
     def snapshotJoinLex (schema table : String) (keys : List String) : List Lex :=
-      [.col schema table, .raw "AS", .ident "b0", .raw "WHERE"] ++ (match keys with
+      [sourceLex schema table, .raw "AS", .ident "b0", .raw "WHERE"] ++ (match keys with
         | [] => [.col "s" "ctid", .raw "=", .col "b0" "ctid"]
         | key :: rest => [.col "s" key, .raw "=", .col "b0" key] ++ rest.flatMap fun c => [.raw "AND", .col "s" c, .raw "=", .col "b0" c]) ++
         [.raw "AND ("]
+
+    def valueToks (row : List Assignment) (column : String) : List Tok :=
+      match row.find? (fun entry => entry.column == column) with
+      | none => lift [.raw "DEFAULT"]
+      | some assignment => [.param assignment.value]
+
+    def insertToks (defaultColumn : String) (rows : List (List Assignment)) : List Tok :=
+      let written := (rows.flatten.map (fun entry => entry.column)).eraseDups
+      let columns := if !written.isEmpty then written else if defaultColumn == "" then [] else [defaultColumn]
+      if columns.isEmpty then
+        if rows.length == 1 then lift [.raw "DEFAULT VALUES"] else
+        lift [.raw "SELECT FROM generate_series(1,", .nat rows.length, .raw ")"]
+      else
+        lift ([.raw "("] ++ commas (columns.map fun c => [.ident c]) ++ [.raw ") VALUES"]) ++
+          tokenCommas (rows.map fun row => lift [.raw "("] ++ tokenCommas (columns.map (valueToks row)) ++ lift [.raw ")"])
 
     def writeBodyToks (plan : WritePlan) : List Tok :=
       let overlay := revisitsTarget plan
       let joined := overlay && (plan.kind == .update || !plan.keys.isEmpty)
       let join := lift (snapshotJoinLex plan.schema plan.table plan.keys)
-      let table := lift [.col plan.schema plan.table, .raw "AS", .ident "s"]
+      let table := lift [sourceLex plan.schema plan.table, .raw "AS", .ident "s"]
       let returning := lift [.raw "RETURNING", .ident "s", .raw "AS", .ident "t0", .raw ","] ++
         lift [if plan.kind == .insert then .raw "NULL::tid" else if joined then .col "b0" "ctid" else if plan.kind == .update then .raw "NULL::tid" else .col "s" "ctid",
           .raw "AS", .ident "k0"] ++ (match plan.conflict with
@@ -2890,16 +3222,8 @@ leanfran::lean! {
         | none => writeCheckToks plan.check)
       match plan.kind with
       | .insert =>
-        let written := plan.objects.flatten.map (·.column) |>.eraseDups
-        let columns := if written.isEmpty then [plan.defaultColumn] else written
         if plan.objects.isEmpty then lift [.raw "SELECT", .ident "s", .raw "AS", .ident "t0", .raw ",", .col "s" "ctid", .raw "AS", .ident "k0", .raw "FROM"] ++ table ++ lift [.raw "WHERE false"] else
-        lift [.raw "INSERT INTO"] ++ table ++
-          (if columns.isEmpty then lift [.raw "DEFAULT VALUES"] else
-            lift ([.raw "("] ++ commas (columns.map fun c => [.ident c]) ++ [.raw ") VALUES"]) ++
-            tokenCommas (plan.objects.map fun row => lift [.raw "("] ++ tokenCommas (columns.map fun c =>
-              match row.find? (·.column == c) with
-              | none => lift [.raw "DEFAULT"]
-              | some a => [.param a.value]) ++ lift [.raw ")"])) ++ (plan.conflict.toList.flatMap conflictToks) ++ returning
+        lift [.raw "INSERT INTO"] ++ table ++ insertToks plan.defaultColumn plan.objects ++ (plan.conflict.toList.flatMap conflictToks) ++ returning
       | .update =>
         if plan.assignments.isEmpty then lift [.raw "SELECT", .ident "s", .raw "AS", .ident "t0", .raw ",", .col "s" "ctid", .raw "AS", .ident "k0", .raw "FROM"] ++ table ++ lift [.raw "WHERE false"] else
         lift [.raw "UPDATE"] ++ table ++ lift [.raw "SET"] ++ tokenCommas (plan.assignments.map assignmentToks) ++
@@ -2929,7 +3253,7 @@ leanfran::lean! {
       lift [.raw "WITH", .ident "m0", .raw "AS ("] ++ writeBodyToks plan ++
         lift [.raw "),", .ident (rName 0), .raw "AS (SELECT (", .ident "t0", .raw ").* FROM", .ident "m0"] ++
         (if revisitsTarget plan then
-          lift ([.raw "),", .ident "w0", .raw "AS (SELECT", .ident "s", .raw ".* FROM", .col plan.schema plan.table,
+          lift ([.raw "),", .ident "w0", .raw "AS (SELECT", .ident "s", .raw ".* FROM", sourceLex plan.schema plan.table,
             .raw "AS", .ident "s", .raw "WHERE NOT EXISTS ("] ++ excluded ++ [.raw ")"]) ++
           (if plan.kind == .delete then [] else lift [.raw "UNION ALL SELECT * FROM", .ident (rName 0)])
         else []) ++
@@ -2959,6 +3283,182 @@ leanfran::lean! {
     theorem runWrite_accepts (schema : Schema) (catalog : WriteCatalog) (session : Session) (input : WriteInput) :
         (runWrite schema catalog session input).isOk = (resolveWrite schema catalog session input).isOk := by
       exact success_map _ _
+
+    def writeCheckValues : WriteCheck → List Value
+      | .unchecked => []
+      | .abort condition => predicateValues condition
+
+    def assignmentValues (assignment : Assignment) : List Value :=
+      if assignment.excluded then [] else [assignment.value]
+
+    def conflictValues (conflict : ConflictPlan) : List Value :=
+      if conflict.assignments.isEmpty then [] else conflict.assignments.flatMap assignmentValues ++ predicateValues conflict.conds
+
+    def checkValues (plan : WritePlan) : List Value :=
+      writeCheckValues plan.check ++ match plan.conflict with
+        | none => []
+        | some conflict => if conflict.assignments.isEmpty then [] else writeCheckValues conflict.check
+
+    def rowValues (columns : List String) (row : List Assignment) : List Value :=
+      columns.flatMap fun c => ((row.find? (fun entry => entry.column == c)).map (fun entry => entry.value)).toList
+
+    def writeBodyValues (plan : WritePlan) : List Value :=
+      match plan.kind with
+      | .insert => if plan.objects.isEmpty then [] else
+        plan.objects.flatMap (rowValues (plan.objects.flatten.map (fun entry => entry.column)).eraseDups) ++
+          plan.conflict.toList.flatMap conflictValues ++ checkValues plan
+      | .update => if plan.assignments.isEmpty then [] else
+        plan.assignments.flatMap assignmentValues ++ predicateValues plan.conds ++ checkValues plan
+      | .delete => predicateValues plan.conds ++ checkValues plan
+
+    def writeOutputValues (target : String) : WriteOutput → List Value
+      | .count _ => []
+      | .rows _ children => nodesValues (snapshotNodes target children)
+
+    def writeValues (plan : WritePlan) : List Value :=
+      writeBodyValues plan ++ plan.outputs.flatMap (writeOutputValues plan.target)
+
+    theorem tokenCommas_values (groups : List (List Tok)) :
+        (tokenCommas groups).filterMap tokValue = groups.flatMap (fun entry => entry.filterMap tokValue) := by
+      induction groups with
+      | nil => rfl
+      | cons x rest ih =>
+        cases rest with
+        | nil => simp [tokenCommas]
+        | cons y rest => simp_all [tokenCommas, lift_values]
+
+    theorem writeCheckToks_values (check : WriteCheck) :
+        (writeCheckToks check).filterMap tokValue = writeCheckValues check := by
+      cases check <;> simp [writeCheckToks, writeCheckValues, lift_values, expressionToks_values]
+
+    theorem conflictCheckToks_values (insertCheck updateCheck : WriteCheck) :
+        (conflictCheckToks insertCheck updateCheck).filterMap tokValue =
+          writeCheckValues insertCheck ++ writeCheckValues updateCheck := by
+      cases insertCheck <;> cases updateCheck <;>
+        simp [conflictCheckToks, writeCheckValues, lift_values, expressionToks_values]
+
+    theorem assignmentToks_values (assignment : Assignment) :
+        (assignmentToks assignment).filterMap tokValue = assignmentValues assignment := by
+      cases he : assignment.excluded <;> cases hi : assignment.increment <;>
+        simp [assignmentToks, assignmentValues, he, hi, lift_values, tokValue]
+
+    theorem conflictToks_values (conflict : ConflictPlan) :
+        (conflictToks conflict).filterMap tokValue = conflictValues conflict := by
+      cases h : conflict.assignments.isEmpty <;>
+        simp [conflictToks, conflictValues, h, lift_values, tokenCommas_values, expressionToks_values,
+          List.flatMap_map, assignmentToks_values]
+
+    theorem rowToks_values (columns : List String) (row : List Assignment) :
+        (tokenCommas (columns.map (valueToks row))).filterMap tokValue = rowValues columns row := by
+      rw [tokenCommas_values, List.flatMap_map, rowValues]
+      congr 1
+      funext c
+      cases h : row.find? (fun entry => entry.column == c) <;> simp [valueToks, h, lift_values, tokValue]
+
+    theorem rowValues_unwritten (columns : List String) (rows : List (List Assignment))
+        (h : (rows.flatten.map (fun entry => entry.column)).eraseDups.isEmpty = true) :
+        rows.flatMap (rowValues columns) = [] := by
+      have empty : rows.flatten = [] := by
+        cases hf : rows.flatten with
+        | nil => rfl
+        | cons a rest => simp [hf, List.eraseDups_cons] at h
+      rw [List.flatten_eq_nil_iff] at empty
+      rw [List.flatMap_eq_nil_iff]
+      intro row member
+      simp [empty row member, rowValues]
+
+    theorem insertToks_values (defaultColumn : String) (rows : List (List Assignment)) :
+        (insertToks defaultColumn rows).filterMap tokValue =
+          rows.flatMap (rowValues (rows.flatten.map (fun entry => entry.column)).eraseDups) := by
+      unfold insertToks
+      dsimp only
+      cases written : (rows.flatten.map (fun entry => entry.column)).eraseDups with
+      | nil =>
+        have unwritten (columns : List String) := rowValues_unwritten columns rows (by rw [written]; rfl)
+        rw [unwritten]
+        by_cases fallback : (defaultColumn == "") = true
+        . simp only [fallback, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          split <;> simp only [lift_values]
+        . simp only [fallback, List.isEmpty_nil, List.isEmpty_cons, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+            List.filterMap_append, lift_values, List.nil_append]
+          rw [tokenCommas_values, List.flatMap_map, ← unwritten [defaultColumn]]
+          congr 1
+          funext row
+          simp only [List.filterMap_append, lift_values, List.nil_append, List.append_nil, rowToks_values]
+      | cons c cs =>
+        simp only [List.isEmpty_cons, Bool.not_false, Bool.false_eq_true, ↓reduceIte, List.filterMap_append,
+          lift_values, List.nil_append]
+        rw [tokenCommas_values, List.flatMap_map]
+        congr 1
+        funext row
+        simp only [List.filterMap_append, lift_values, List.nil_append, List.append_nil, rowToks_values]
+
+    theorem writeBodyToks_values (plan : WritePlan) :
+        (writeBodyToks plan).filterMap tokValue = writeBodyValues plan := by
+      obtain ⟨target, schema, table, defaultColumn, keys, conflict, kind, single, objects, assignments, conds, check, outputs⟩ := plan
+      cases kind with
+      | insert =>
+        by_cases empty : objects.isEmpty = true
+        . simp only [writeBodyToks, writeBodyValues, empty, ↓reduceIte, List.filterMap_append, lift_values, List.append_nil]
+        . simp only [writeBodyToks, writeBodyValues, empty, Bool.false_eq_true, ↓reduceIte, List.filterMap_append, lift_values,
+            List.append_nil, List.nil_append, insertToks_values, checkValues]
+          cases conflict with
+          | none => simp [writeCheckToks_values]
+          | some conflict => cases none : conflict.assignments.isEmpty <;>
+              simp_all [writeCheckToks_values, conflictCheckToks_values, conflictToks_values]
+      | update =>
+        by_cases empty : assignments.isEmpty = true
+        . simp only [writeBodyToks, writeBodyValues, empty, ↓reduceIte, List.filterMap_append, lift_values, List.append_nil]
+        . simp only [writeBodyToks, writeBodyValues, empty, Bool.false_eq_true, ↓reduceIte, List.filterMap_append, lift_values,
+            List.append_nil, List.nil_append, tokenCommas_values, List.flatMap_map, assignmentToks_values, checkValues]
+          cases conflict with
+          | none => split <;> simp [writeCheckToks_values, lift_values, expressionToks_values]
+          | some conflict => cases none : conflict.assignments.isEmpty <;> split <;>
+              simp_all [writeCheckToks_values, conflictCheckToks_values, lift_values, expressionToks_values]
+      | delete =>
+        simp only [writeBodyToks, writeBodyValues, List.filterMap_append, lift_values, List.append_nil, List.nil_append, checkValues]
+        cases conflict with
+        | none => split <;> simp [writeCheckToks_values, lift_values, expressionToks_values]
+        | some conflict => cases none : conflict.assignments.isEmpty <;> split <;>
+            simp_all [writeCheckToks_values, conflictCheckToks_values, lift_values, expressionToks_values]
+
+    theorem returningToks_values (single : Bool) (children : List Node) :
+        (returningToks single children).filterMap tokValue = nodesValues children := by
+      simp [returningToks, lift_values, joinsToks_values]
+
+    theorem emitWrite_values (plan : WritePlan) : (emitWrite plan).filterMap tokValue = writeValues plan := by
+      have outputs (single : Bool) : (plan.outputs.map fun output => match output with
+          | .count alias => WriteOutput.count alias
+          | .rows alias children => .rows alias (snapshotNodes plan.target children)).flatMap
+            (fun output => (writeOutputToks single output).filterMap tokValue) =
+          plan.outputs.flatMap (writeOutputValues plan.target) := by
+        rw [List.flatMap_map]
+        congr 1
+        funext output
+        cases output <;> cases single <;>
+          simp [writeOutputToks, writeOutputValues, lift_values, returningToks_values]
+      have unioned : (if plan.kind == .delete then [] else lift [.raw "UNION ALL SELECT * FROM", .ident (rName 0)]).filterMap tokValue = [] := by
+        split <;> rfl
+      unfold emitWrite writeValues
+      dsimp only
+      by_cases overlay : revisitsTarget plan = true <;> by_cases single : plan.single = true <;>
+        simp only [overlay, single, Bool.false_eq_true, ↓reduceIte, List.filterMap_append, lift_values, unioned, writeBodyToks_values,
+          List.nil_append, List.append_nil, tokenCommas_values, List.filterMap_flatMap]
+      . exact congrArg _ (outputs true)
+      . rw [List.flatMap_map]
+        exact congrArg _ (outputs false)
+      . exact congrArg _ (outputs true)
+      . rw [List.flatMap_map]
+        exact congrArg _ (outputs false)
+
+    theorem emitWrite_params (plan : WritePlan) : (render (emitWrite plan)).params = writeValues plan := by
+      simp [render, emitWrite_values]
+
+    theorem runWrite_params (schema : Schema) (catalog : WriteCatalog) (session : Session) (input : WriteInput) :
+        (runWrite schema catalog session input).toOption.map (fun entry => entry.params) =
+          (resolveWrite schema catalog session input).toOption.map writeValues := by
+      cases h : resolveWrite schema catalog session input <;>
+        simp [runWrite, h, Except.map, Except.toOption, emitWrite_params]
 
     def runPrimaryKey (schema : Schema) (catalog : WriteCatalog) (session : Session) (target : String)
         (values : List (String × Value)) (children : List Selection) : Except Error Compiled := do

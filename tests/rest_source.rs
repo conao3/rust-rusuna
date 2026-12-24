@@ -236,3 +236,80 @@ fn rest_subscriptions_follow_query_visibility_and_require_the_http_runtime() {
         })
     );
 }
+
+#[test]
+fn rest_permissions_take_where_and_both_session_notations() {
+    let sdl = |argument: &str, variable: &str| {
+        format!(
+            r#"
+            type Query {{ items: [Item!]! @rest(source: "api", path: "/a", filter: true, roles: ["user"]) }}
+            type Item @permission(role: "user", columns: ["id"], {argument}: {{owner: {{_eq: "{variable}"}}}}) {{
+              id: Int
+              owner: Int
+            }}
+            "#
+        )
+    };
+    for (variable, name) in [
+        ("$owner", "owner"),
+        ("X-Hasura-Owner", "x-hasura-owner"),
+        ("X-Hasura-Owner", "X-Hasura-Owner"),
+    ] {
+        for argument in ["where", "filter"] {
+            let schema = Schema::from_sdl(&sdl(argument, variable)).unwrap();
+            let session = |value| Session::new("user").variable(name, value);
+            schema
+                .check_session(&session(rusuna::Value::Int(1)))
+                .unwrap();
+            assert!(
+                schema
+                    .check_session(&session(rusuna::Value::Text("one".into())))
+                    .is_err(),
+                "{argument} {variable}"
+            );
+        }
+    }
+    let both = sdl("where", "$owner").replace("where:", "filter: {}, where:");
+    assert!(Schema::from_sdl(&both).is_err());
+    let neither = sdl("where", "$owner").replace(r#", where: {owner: {_eq: "$owner"}}"#, "");
+    assert!(Schema::from_sdl(&neither).is_err());
+}
+
+#[test]
+fn an_embedded_object_with_a_permission_needs_one_on_its_owner() {
+    let sdl = |permission: &str| {
+        format!(
+            r#"
+            type Query {{ order: Order @rest(source: "api", path: "/a", roles: ["user"]) }}
+            type Order {permission} {{ id: Int lines: [Line!]! }}
+            type Line @permission(role: "user", columns: ["id"], where: {{id: {{_gt: 1}}}}) {{ id: Int }}
+            "#
+        )
+    };
+    let error = Schema::from_sdl(&sdl("")).unwrap_err();
+    assert!(
+        error.to_string().contains("Order.lines embeds Line"),
+        "{error}"
+    );
+    Schema::from_sdl(&sdl(
+        r#"@permission(role: "user", columns: ["id", "lines"], where: {})"#,
+    ))
+    .unwrap();
+}
+
+#[test]
+fn a_role_without_numeric_columns_has_no_numeric_aggregate_types() {
+    let schema = Schema::from_sdl(
+        r#"
+        type Query { items: [Item!]! @rest(source: "api", path: "/a", filter: true, roles: ["user"]) }
+        type Item @permission(role: "user", columns: ["name"], where: {}) { name: String size: Int }
+        "#,
+    )
+    .unwrap();
+    let admin = schema.expanded_sdl("admin").unwrap();
+    let user = schema.expanded_sdl("user").unwrap();
+    assert!(admin.contains("type Item_sum_fields"));
+    assert!(user.contains("type Item_max_fields"), "{user}");
+    assert!(!user.contains("_sum_fields"), "{user}");
+    async_graphql_parser::parse_schema(user).unwrap();
+}

@@ -10,25 +10,94 @@ mod rest;
 
 pub use rest::{Endpoint, EndpointError, MAX_BODY_BYTES, RestMethod, rest};
 
-use crate::graphql::ClientHeaders;
+use crate::graphql::{ClientHeaders, SubscriptionLimit};
 use async_graphql::dynamic::Schema;
-use async_graphql::http::ALL_WEBSOCKET_PROTOCOLS;
 use async_graphql::{Data, ErrorExtensions, Response as GraphQLBody};
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
 use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
-use futures_util::{StreamExt, stream};
+use futures_util::future::BoxFuture;
+use futures_util::stream::SplitSink;
+use futures_util::{Sink, SinkExt, StreamExt, stream};
 use serde_json::Value as Json;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CLOSE_REASON_BYTES: usize = 123;
+const WEBSOCKET_PROTOCOL: &str = "graphql-transport-ws";
+
+type Revalidate =
+    Arc<dyn Fn(&Parts, &rusuna::Session) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+
+/// The settings of the connections of [`graphql_ws_with`].
+#[derive(Clone, Default)]
+pub struct WsOptions {
+    max_subscriptions: Option<usize>,
+    revalidate: Option<(Duration, Revalidate)>,
+}
+
+impl WsOptions {
+    /// The largest number of subscriptions a connection holds at a time. A `subscribe`
+    /// message for another subscription is answered with an error of the code
+    /// `limit-exceeded`. Queries and mutations on the connection do not count.
+    pub fn max_subscriptions(mut self, max: usize) -> Self {
+        self.max_subscriptions = Some(max);
+        self
+    }
+
+    /// Checks the session of each connection again every `interval`.
+    ///
+    /// The function receives the head of the upgrade request and the connection's session.
+    /// An error closes the connection with code 4403 and the error as the reason: return
+    /// one when the credentials the session came from have expired or were revoked.
+    pub fn revalidate<F, Fut>(mut self, interval: Duration, check: F) -> Self
+    where
+        F: Fn(&Parts, &rusuna::Session) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        self.revalidate = Some((
+            interval,
+            Arc::new(move |parts, session| Box::pin(check(parts, session))),
+        ));
+        self
+    }
+}
+
+struct SharedSink(Arc<Mutex<SplitSink<WebSocket, Message>>>);
+
+impl Sink<Message> for SharedSink {
+    type Error = axum::Error;
+
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        let mut sink = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Pin::new(&mut *sink).poll_ready(cx)
+    }
+
+    fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+        let mut sink = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Pin::new(&mut *sink).start_send(item)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        let mut sink = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Pin::new(&mut *sink).poll_flush(cx)
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        let mut sink = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Pin::new(&mut *sink).poll_close(cx)
+    }
+}
 
 pub fn graphql<S, F, Fut>(schemas: HashMap<String, Schema>, session: F) -> MethodRouter<S>
 where
@@ -80,8 +149,24 @@ where
 /// connection's [`rusuna::Session`] or an error message. The connection uses the schema of
 /// the session's role for every operation, with the session in the connection data. An
 /// error, a role without a schema or another first message closes the connection with code
-/// 4403 or 4400.
+/// 4403 or 4400. A request that does not offer the subprotocol `graphql-transport-ws`,
+/// such as one that offers only the older `graphql-ws`, is answered with status 400.
 pub fn graphql_ws<S, F, Fut>(schemas: HashMap<String, Schema>, session: F) -> MethodRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+    F: Fn(&Parts, Json) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<rusuna::Session, String>> + Send + 'static,
+{
+    graphql_ws_with(schemas, session, WsOptions::default())
+}
+
+/// [`graphql_ws`] with a limit of subscriptions per connection and a repeated check of the
+/// session.
+pub fn graphql_ws_with<S, F, Fut>(
+    schemas: HashMap<String, Schema>,
+    session: F,
+    options: WsOptions,
+) -> MethodRouter<S>
 where
     S: Clone + Send + Sync + 'static,
     F: Fn(&Parts, Json) -> Fut + Clone + Send + Sync + 'static,
@@ -91,8 +176,23 @@ where
     get(move |request: Request| {
         let schemas = schemas.clone();
         let session = session.clone();
+        let options = options.clone();
         async move {
             let (mut parts, _) = request.into_parts();
+            let offered = parts
+                .headers
+                .get_all(SEC_WEBSOCKET_PROTOCOL)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .any(|protocol| protocol.trim() == WEBSOCKET_PROTOCOL);
+            if !offered {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            parts.headers.insert(
+                SEC_WEBSOCKET_PROTOCOL,
+                HeaderValue::from_static(WEBSOCKET_PROTOCOL),
+            );
             let protocol = match GraphQLProtocol::from_request_parts(&mut parts, &()).await {
                 Ok(protocol) => protocol,
                 Err(rejection) => return rejection.into_response(),
@@ -102,10 +202,28 @@ where
                 Err(rejection) => return rejection.into_response(),
             };
             upgrade
-                .protocols(ALL_WEBSOCKET_PROTOCOLS)
-                .on_upgrade(move |socket| serve(socket, protocol, parts, schemas, session))
+                .protocols([WEBSOCKET_PROTOCOL])
+                .on_upgrade(move |socket| serve(socket, protocol, parts, schemas, session, options))
         }
     })
+}
+
+/// One route for a GraphQL path: [`graphql`] for `POST` and [`graphql_ws`] for the
+/// WebSocket upgrade of `GET`, on the same schemas.
+pub fn graphql_and_ws<S, F, Fut, W, WFut>(
+    schemas: HashMap<String, Schema>,
+    session: F,
+    ws_session: W,
+    options: WsOptions,
+) -> MethodRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+    F: Fn(&Parts) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<rusuna::Session, Response>> + Send + 'static,
+    W: Fn(&Parts, Json) -> WFut + Clone + Send + Sync + 'static,
+    WFut: Future<Output = Result<rusuna::Session, String>> + Send + 'static,
+{
+    graphql(schemas.clone(), session).merge(graphql_ws_with(schemas, ws_session, options))
 }
 
 async fn close(mut socket: WebSocket, code: u16, mut reason: String) {
@@ -125,6 +243,7 @@ async fn serve<F, Fut>(
     parts: Parts,
     schemas: Arc<HashMap<String, Schema>>,
     session: F,
+    options: WsOptions,
 ) where
     F: Fn(&Parts, Json) -> Fut,
     Fut: Future<Output = Result<rusuna::Session, String>>,
@@ -167,14 +286,43 @@ async fn serve<F, Fut>(
     };
     let headers = ClientHeaders(parts.headers.clone());
     let (sink, rest) = socket.split();
+    let sink = Arc::new(Mutex::new(sink));
     let messages = stream::once(async move { Ok(first) }).chain(rest);
-    GraphQLWebSocket::new_with_pair(sink, messages, schema, protocol)
-        .on_connection_init(move |_| async move {
-            let mut data = Data::default();
-            data.insert(session);
-            data.insert(headers);
-            Ok(data)
-        })
-        .serve()
-        .await
+    let limit = options.max_subscriptions.map(SubscriptionLimit::new);
+    let connection_session = session.clone();
+    let connection =
+        GraphQLWebSocket::new_with_pair(SharedSink(sink.clone()), messages, schema, protocol)
+            .on_connection_init(move |_| async move {
+                let mut data = Data::default();
+                data.insert(connection_session);
+                data.insert(headers);
+                if let Some(limit) = limit {
+                    data.insert(limit);
+                }
+                Ok(data)
+            })
+            .serve();
+    let Some((interval, check)) = options.revalidate else {
+        return connection.await;
+    };
+    let expired = async {
+        loop {
+            tokio::time::sleep(interval).await;
+            if let Err(reason) = check(&parts, &session).await {
+                return reason;
+            }
+        }
+    };
+    let mut reason = tokio::select! {
+        () = connection => return,
+        reason = expired => reason,
+    };
+    let end = reason.floor_char_boundary(MAX_CLOSE_REASON_BYTES.min(reason.len()));
+    reason.truncate(end);
+    let _ = SharedSink(sink)
+        .send(Message::Close(Some(CloseFrame {
+            code: 4403,
+            reason: reason.into(),
+        })))
+        .await;
 }

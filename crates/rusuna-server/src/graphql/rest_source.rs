@@ -1,3 +1,5 @@
+#![cfg_attr(not(all(feature = "rest", feature = "soap")), allow(dead_code))]
+
 use super::soap_source::{self, Envelope};
 use super::*;
 use crate::http_client::{Client, Limits};
@@ -31,6 +33,8 @@ pub(super) use subscription::field as subscription_field;
 #[cfg(feature = "postgres")]
 pub(super) use table::prepare as prepare_table;
 
+const DEFAULT_MAX_FAN_OUT: usize = 100;
+
 const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
@@ -46,6 +50,7 @@ pub struct RestSource {
     forward: Vec<HeaderName>,
     pub(super) limits: Limits,
     permits: Arc<Semaphore>,
+    pub(super) max_fan_out: usize,
     retry: (usize, Duration),
     max_retry_delay: Duration,
     poll_interval: Duration,
@@ -88,6 +93,7 @@ impl RestSource {
                 max_body_bytes: 16 * 1024 * 1024,
             },
             permits: Arc::new(Semaphore::new(8)),
+            max_fan_out: DEFAULT_MAX_FAN_OUT,
             retry: (0, Duration::ZERO),
             max_retry_delay: Duration::from_secs(60),
             poll_interval: Duration::from_secs(1),
@@ -153,6 +159,12 @@ impl RestSource {
 
     pub fn forward_header(mut self, name: &str) -> Result<Self, Error> {
         let name = self.header_name(name)?;
+        if remote::UNFORWARDED_HEADERS.contains(&name.as_str()) {
+            return Err(source_error(
+                &self.name,
+                "headers of the client connection cannot be forwarded",
+            ));
+        }
         if !self.forward.contains(&name) {
             self.forward.push(name);
         }
@@ -171,6 +183,14 @@ impl RestSource {
 
     pub fn concurrency(mut self, concurrency: usize) -> Self {
         self.permits = Arc::new(Semaphore::new(concurrency.clamp(1, Semaphore::MAX_PERMITS)));
+        self
+    }
+
+    /// The largest number of requests one table field without `batch` sends for one
+    /// operation, one request per distinct tuple of parent columns. Defaults to 100. An
+    /// operation that needs more fails for that field with `validation-failed`.
+    pub fn max_fan_out(mut self, max_fan_out: usize) -> Self {
+        self.max_fan_out = max_fan_out;
         self
     }
 

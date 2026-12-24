@@ -85,6 +85,48 @@ fn wsdl_port_selection_and_operation_overrides() {
 }
 
 #[test]
+fn wsdl_imports_stay_inside_the_import_root() {
+    let root = std::env::temp_dir().join(format!("rusuna-wsdl-root-{}", std::process::id()));
+    let nested = root.join("service");
+    std::fs::create_dir_all(&nested).unwrap();
+    let wsdl = "http://schemas.xmlsoap.org/wsdl/";
+    std::fs::write(
+        nested.join("service.wsdl"),
+        format!(r#"<definitions xmlns="{wsdl}"><import location="../shared.wsdl"/></definitions>"#),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("shared.wsdl"),
+        format!(r#"<definitions xmlns="{wsdl}"/>"#),
+    )
+    .unwrap();
+    let path = nested.join("service.wsdl");
+    let outside = import(&path, &[]);
+    assert_eq!(outside.status.code(), Some(2));
+    let stderr = String::from_utf8(outside.stderr).unwrap();
+    assert!(
+        stderr.contains("leaves the import root") && stderr.contains("../shared.wsdl"),
+        "{stderr}"
+    );
+    let inside = import(&path, &["--import-root", root.to_str().unwrap()]);
+    let stderr = String::from_utf8(inside.stderr).unwrap();
+    assert!(!stderr.contains("import root"), "{stderr}");
+    let elsewhere = import(
+        &path,
+        &[
+            "--import-root",
+            nested.join("..").join("service").to_str().unwrap(),
+        ],
+    );
+    assert!(
+        String::from_utf8(elsewhere.stderr)
+            .unwrap()
+            .contains("leaves the import root")
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn wsdl_rejects_doctype_depth_and_nonlocal_imports() {
     let temp = std::env::temp_dir().join(format!("rusuna-invalid-wsdl-{}.xml", std::process::id()));
     let wsdl = "http://schemas.xmlsoap.org/wsdl/";

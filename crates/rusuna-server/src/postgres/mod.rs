@@ -28,10 +28,16 @@ pub const PERMISSION_CHECK_MESSAGE: &str =
     "check constraint of an insert/update permission has failed";
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     PermissionCheck,
-    Parameter { index: usize, message: String },
+    Parameter {
+        index: usize,
+        message: String,
+    },
     Statement(String),
+    /// Invalid settings, such as a subscription batch size of zero.
+    Options(String),
     Database(sqlx::Error),
 }
 
@@ -49,6 +55,7 @@ impl fmt::Display for Error {
                 write!(f, "parameter ${}: {message}", index + 1)
             }
             Self::Statement(message) => write!(f, "the statement cannot be multiplexed: {message}"),
+            Self::Options(message) => f.write_str(message),
             Self::Database(error) => write!(f, "{error}"),
         }
     }

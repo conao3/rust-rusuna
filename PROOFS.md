@@ -1,8 +1,8 @@
 # Theorem statements
 
 These statements are copied verbatim from the `model` block in `src/compiler.rs`: all
-sixty-one counted boundary statements (twenty-five independent property statements and
-thirty-six restated conditions), together with the existential acceptance form and the nine
+sixty-five counted boundary statements (twenty-seven independent property statements and
+thirty-eight restated conditions), together with the existential acceptance form and the nine
 supporting lemmas invoked directly by `#assay` in `audit/Audit/`. Definitions
 and proof terms in `src/compiler.rs` are authoritative. The properties apply to all Lean schemas,
 sessions and selections. A successful resolution is required where stated. The scope is
@@ -11,7 +11,7 @@ the compiler in `rusuna`. PostgreSQL execution and subscription polling in
 
 ## Independent properties
 
-Fourteen properties, expressed by twenty-five boundary statements. `resolve_tables` is a
+Fifteen properties, expressed by twenty-seven boundary statements. `resolve_tables` is a
 consequence of the scan condition property, not an additional independent property.
 `resolve_permissions`, the intermediate traversal lemmas and the pre-permission
 `resolveSelection` lemmas support these same properties.
@@ -240,9 +240,57 @@ theorem resolveWrite_declared (schema : Schema) (catalog : WriteCatalog) (sessio
     ∃ table ∈ schema.tables, table.name = plan.target ∧ table.schema = plan.schema ∧ table.table = plan.table
 ```
 
+The parameters of a write statement are the values of its plan in the order of the SQL text.
+
+```lean
+theorem emitWrite_params (plan : WritePlan) : (render (emitWrite plan)).params = writeValues plan
+```
+
+```lean
+theorem runWrite_params (schema : Schema) (catalog : WriteCatalog) (session : Session) (input : WriteInput) :
+    (runWrite schema catalog session input).toOption.map (fun entry => entry.params) =
+      (resolveWrite schema catalog session input).toOption.map writeValues
+```
+
+```lean
+def writeCheckValues : WriteCheck → List Value
+  | .unchecked => []
+  | .abort condition => predicateValues condition
+
+def assignmentValues (assignment : Assignment) : List Value :=
+  if assignment.excluded then [] else [assignment.value]
+
+def conflictValues (conflict : ConflictPlan) : List Value :=
+  if conflict.assignments.isEmpty then [] else conflict.assignments.flatMap assignmentValues ++ predicateValues conflict.conds
+
+def checkValues (plan : WritePlan) : List Value :=
+  writeCheckValues plan.check ++ match plan.conflict with
+    | none => []
+    | some conflict => if conflict.assignments.isEmpty then [] else writeCheckValues conflict.check
+
+def rowValues (columns : List String) (row : List Assignment) : List Value :=
+  columns.flatMap fun c => ((row.find? (fun entry => entry.column == c)).map (fun entry => entry.value)).toList
+
+def writeBodyValues (plan : WritePlan) : List Value :=
+  match plan.kind with
+  | .insert => if plan.objects.isEmpty then [] else
+    plan.objects.flatMap (rowValues (plan.objects.flatten.map (fun entry => entry.column)).eraseDups) ++
+      plan.conflict.toList.flatMap conflictValues ++ checkValues plan
+  | .update => if plan.assignments.isEmpty then [] else
+    plan.assignments.flatMap assignmentValues ++ predicateValues plan.conds ++ checkValues plan
+  | .delete => predicateValues plan.conds ++ checkValues plan
+
+def writeOutputValues (target : String) : WriteOutput → List Value
+  | .count _ => []
+  | .rows _ children => nodesValues (snapshotNodes target children)
+
+def writeValues (plan : WritePlan) : List Value :=
+  writeBodyValues plan ++ plan.outputs.flatMap (writeOutputValues plan.target)
+```
+
 ## Conditions restated next to their implementations
 
-Thirty-six boundary statements. The selection acceptance equalities compare success
+Thirty-eight boundary statements. The selection acceptance equalities compare success
 with a separate Boolean traversal. Their seven expression, ordering, scan and node
 lemmas and the existential success form below support the same conditions and are
 not counted again.
@@ -421,6 +469,39 @@ theorem runSelection_accepts (schema : Schema) (root : Selection) :
     (runSelection schema root).isOk = acceptsSelection schema root
 ```
 
+Acceptance for a role, with the specification it uses:
+
+```lean
+theorem resolve_accepts (schema : Schema) (session : Session) (root : Selection) :
+    (resolve schema session root).isOk =
+      yields (resolveSelection (visibleSchema schema session.role) root) (queryAuthorized schema session)
+```
+
+```lean
+theorem run_accepts (schema : Schema) (session : Session) (root : Selection) :
+    (run schema session root).isOk =
+      yields (resolveSelection (visibleSchema schema session.role) root) (queryAuthorized schema session)
+```
+
+```lean
+def yields (result : Except Error α) (accepted : α → Bool) : Bool :=
+  match result with
+  | .ok value => accepted value
+  | .error _ => false
+
+def scanAuthorized (schema : Schema) (session : Session) (scan : Scan) : Bool :=
+  (findTable schema scan.name).any (fun table => sourceDeclared schema table scan.source) &&
+    match roleCondition schema session scan.name with
+    | .error _ => false
+    | .ok condition => (predicateScans condition).all (scanPermitted schema session)
+
+def queryAuthorized (schema : Schema) (session : Session) (query : Query) : Bool :=
+  if session.role == "admin" then queryPermitted schema session query else
+  (allScans query).all (scanAuthorized schema session) &&
+    (scanColumns query.scan ++ nodesColumns query.scan.name query.children).all
+      (fun c => columnPermitted schema session c.1 c.2)
+```
+
 ```lean
 theorem applyWriteCondition_exact (kind : WriteKind) (user condition : Predicate) :
     applyWriteCondition kind user condition = (if kind = .insert then user else .and [user, condition])
@@ -531,7 +612,7 @@ theorem resolveSelection_ok_iff (schema : Schema) (root : Selection) :
 ```
 
 `audit/Audit/Acceptance.lean` also invokes the following nine supporting lemmas directly
-in `#assay` (not counted separately from the sixty-one boundary statements above):
+in `#assay` (not counted separately from the sixty-five boundary statements above):
 
 ```lean
 theorem bodySource_values (table : Table) (arguments : List (String × Value)) (body : Body) :
@@ -613,20 +694,21 @@ statement or the function itself. A root field's body replaces the body of its t
 root scan only (`field.body.getD table.body`), and its rows keep the permissions of the type.
 
 `resolveSelection` and `runSelection` have a complete success characterization for
-the schema supplied to them. The choice of an error variant is outside that
-characterization. The role-aware `resolve` and `run` remain outside this acceptance
-proof: they additionally bind session variables, insert permissions and validate
-all scans and user column references.
+the schema supplied to them, and `resolve_accepts` and `run_accepts` for the schema, the
+session and the selection. The choice of an error variant is outside both.
 
-The missing step is an input-only success characterization of `guardQuery` followed
-by `queryPermitted`, given successful resolution against `visibleSchema`. It must
-include missing session variables and the exact syntactic permission dependencies
-inside policy relationships. Successful raw selection and individually resolvable
-role conditions are insufficient. For example, a permission on table `t` containing
-a relationship predicate `u.id IS NOT NULL` can resolve while table `u` requires
-`u.id = 1`; the final validator rejects this query with `InvalidPermission`.
-The existing scan-condition theorem assumes successful final resolution, so it
-cannot establish this converse. `guardQuery`, `resolve` and `run` stay in Survey.
+`queryAuthorized` reads the raw plan, before any permission is inserted. It doesn't call
+`guardQuery`. For a role other than `admin` it requires that every scan of the plan reads a
+declared source, that the scan's role condition binds the session and resolves, that every
+scan inside that condition already carries the role condition of its own target, and that the
+role sees every column the plan reads. The row limits never cause a rejection:
+`guardQuery_valid` proves that a guarded plan satisfies them. The raw plan exists exactly
+when `acceptsSelection` accepts the selection for the role's visible schema.
+
+The condition on the scans inside a role condition is syntactic. For example, a permission on
+table `t` containing a relationship predicate `u.id IS NOT NULL` can resolve while table `u`
+requires `u.id = 1`; `queryAuthorized` is false for a query of `t` and the final validator
+rejects it with `InvalidPermission`.
 
 `resolve_limits` concerns the plan of a query. A mutation's `returning` relationships take the
 same bounds through `guardNodes`; the limited-role mutation fixtures test them. The
@@ -672,6 +754,9 @@ update, delete and conflict update; concurrent-transaction tests cover update an
 final validators for the audit. `runWrite_accepts` restates success through a map over
 resolution; it is not an independent input acceptance specification. `emitWrite_slots`
 is an instance of `slots_numbered`. These supporting statements are not counted again.
+`emitWrite_params` and `runWrite_params` are counted: they fix which values a write statement
+binds and in which order. They don't interpret the statement, and acceptance of a write input
+has no independent specification.
 
 ## Mutation audit
 
@@ -685,19 +770,20 @@ inputs, zero untested, zero timed out and 61 stillborn.
 | Group | Functions | Mutations | Killed | Holes | Equivalent on sampled inputs | Untested | Timed out | Stillborn |
 |---|---|---|---|---|---|---|---|---|
 | SQL emission | 8 | 180 | 26 | 101 | 2 | 0 | 0 | 51 |
-| Selection resolution | 2 | 139 | 40 | 13 | 30 | 0 | 0 | 56 |
-| Permission resolution | 3 | 2 | 0 | 1 | 1 | 0 | 0 | 0 |
-| Write emission | 2 | 87 | 0 | 73 | 10 | 0 | 0 | 4 |
+| Selection resolution | 2 | 139 | 34 | 16 | 33 | 0 | 0 | 56 |
+| Permission resolution | 3 | 2 | 1 | 0 | 1 | 0 | 0 | 0 |
+| Write emission | 3 | 92 | 22 | 57 | 10 | 0 | 0 | 3 |
 | Write resolution | 3 | 57 | 1 | 20 | 32 | 0 | 0 | 4 |
-| Total | 18 | 465 | 67 | 208 | 75 | 0 | 0 | 115 |
+| Total | 19 | 470 | 84 | 194 | 78 | 0 | 0 | 114 |
 
 The survey uses 1000 samples and a 30-second deadline per mutation. Equivalence is sampled output equality, not a proved equivalence.
 
-The write emission group (`writeBodyToks`, `emitWrite`) is checked by `emitWrite_slots`,
-which fixes placeholder numbering only. No write statement corresponds to
-`compile_params`, so its 73 holes change SQL text or drop and reorder parameters. The write
+The write emission group (`insertToks`, `writeBodyToks`, `emitWrite`) is checked by
+`insertToks_values`, `writeBodyToks_values`, `emitWrite_params` and `emitWrite_slots`. They
+fix the bound values, their order and the placeholder numbering; its 57 holes change SQL text
+and keep the parameters. The write
 resolution group (`resolveWriteRaw`, `resolveWrite`, `runWrite`) is checked by
-`resolveWrite_secure` and `runWrite_accepts`; its 20 holes change which inputs are
+`resolveWrite_secure`, `runWrite_accepts` and `runWrite_params`; its 20 holes change which inputs are
 accepted, because these statements constrain successful plans rather than write
 acceptance. `runWrite := fun _ _ _ _ => default` is killed by `runWrite_accepts`.
 

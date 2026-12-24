@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS rusuna.event_log (
 
 ALTER TABLE rusuna.event_log ADD COLUMN IF NOT EXISTS claim_token bigint NOT NULL DEFAULT 0;
 
-CREATE INDEX IF NOT EXISTS event_log_pending ON rusuna.event_log (created_at) WHERE status = 'pending';
+DROP INDEX IF EXISTS rusuna.event_log_pending;
+
+CREATE INDEX IF NOT EXISTS event_log_due ON rusuna.event_log (trigger_name, (coalesce(next_attempt_at, created_at))) WHERE status = 'pending';
 
 CREATE INDEX IF NOT EXISTS event_log_completed ON rusuna.event_log (completed_at) WHERE status <> 'pending';
 

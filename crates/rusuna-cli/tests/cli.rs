@@ -260,6 +260,7 @@ fn permissions_accept_session_json_and_require_the_selected_role() {
     assert!(compiled.status.success(), "{:?}", compiled.stderr);
     let value: serde_json::Value = serde_json::from_slice(&compiled.stdout).unwrap();
     assert_eq!(value["Fields"][0]["Params"], serde_json::json!([3]));
+    assert_eq!(value["Fields"][0]["Mutation"], false);
 }
 
 #[test]
@@ -278,6 +279,8 @@ fn mutations_compile_in_root_field_order() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["Fields"][0]["ResponseKey"], "first");
     assert_eq!(value["Fields"][1]["ResponseKey"], "second");
+    assert_eq!(value["Fields"][0]["Mutation"], true);
+    assert_eq!(value["Fields"][1]["Mutation"], true);
     assert!(
         value["Fields"][0]["Sql"]
             .as_str()

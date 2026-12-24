@@ -1036,6 +1036,30 @@ async fn cleanup_deletes_old_delivered_events_and_keeps_the_latest_cron_occurren
         scalar(&pool, "SELECT count(*) FROM rusuna.event_invocation").await,
         4
     );
+    assert_eq!(
+        rusuna_server::events::cleanup_failed(&pool, time("2026-01-01T00:00:00Z"))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        rusuna_server::events::cleanup_failed(&pool, time("2026-02-01T00:00:00Z"))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        scalar(
+            &pool,
+            "SELECT count(*) FROM rusuna.event_log WHERE status = 'failed'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        scalar(&pool, "SELECT count(*) FROM rusuna.event_invocation").await,
+        3
+    );
 }
 
 #[tokio::test]

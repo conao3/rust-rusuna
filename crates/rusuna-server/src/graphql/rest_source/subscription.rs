@@ -234,10 +234,12 @@ fn subscribe<'a>(
         },
         headers,
     );
+    let permit = SubscriptionLimit::acquire(&ctx)?;
     state.subscribed.store(true, Ordering::Relaxed);
     Ok(futures_util::stream::unfold(
         (ctx, None),
         move |(ctx, previous)| {
+            let _permit = &permit;
             let shared = shared.clone();
             let definition = definition.clone();
             let group = group.clone();

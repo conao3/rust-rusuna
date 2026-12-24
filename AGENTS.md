@@ -5,7 +5,9 @@ Rust edition 2024, leanfran, flake-parts and treefmt-nix. Lean and Lake are fixe
 tests, commit messages and documentation in English. Write code without comments,
 trailing spaces or alignment padding.
 
-Run `nix develop --command make check` and `nix build` before committing. Add new files
+Run `nix develop --command make check` and `nix build` before committing. The `Audit`
+workflow (`.github/workflows/audit.yml`) runs `make audit` and `make deny` every night, on
+demand and on pull requests that change their inputs. Add new files
 to Git before using Nix. CI runs the same two commands on pushes to master and on pull
 requests, in parallel jobs. Keep action version tags in `.github/workflows/ci.yml`, update their commits
 with `gh actions-lock --no-interactive`, verify with `gh actions-lock --verify`, and
@@ -21,6 +23,16 @@ the public types gain fields or variants). The workflow bumps the version, verif
 version commit and the `v<version>` tag, publishes both crates, and creates the GitHub
 Release; don't push release tags by hand.
 
+The flake asserts that nixpkgs' Lean has the version of `lean-toolchain`. `make deny` runs
+cargo-deny with `deny.toml` on both lock files.
+
+## Documentation
+
+`README.md` is the entry point and links to one page per topic in `docs/`;
+`crates/rusuna-server/README.md` is the page of that crate on crates.io. `CHANGELOG.md` has
+an `Unreleased` section: add an entry with every change of the public API or of behavior.
+The other pages describe the current state only.
+
 ## Layout
 
 - `src/compiler.rs`: the `lean!` block `model`, the whole compiler core.
@@ -35,16 +47,20 @@ Release; don't push release tags by hand.
 - `crates/rusuna-cli/`: the clap CLI `rusuna` (not published): `schema check-sdl`,
   `schema expand-sdl`, `schema import-openapi`, `schema import-wsdl`,
   `query compile-sql` and `events generate-migration`.
-- `crates/rusuna-server/`: published server library. The default features are `postgres`
-  and `axum`. `axum` enables `graphql`, and `events` enables `postgres`. Run
-  `make check-server-features` to check the feature combinations.
+- `crates/rusuna-server/`: published server library. The default features are `postgres`,
+  `axum`, `rest` and `soap`. `axum` and `rest` enable `graphql`, `soap` enables `rest`, and
+  `events` enables `postgres`. Run `make check-server-features` to check the feature
+  combinations. Without `soap`, `graphql/soap_disabled.rs` stands in for `graphql/soap_source.rs`.
 - `crates/rusuna-server/src/postgres/`: `fetch` and `execute` with sqlx 0.9. Parameters are encoded
   for the types PostgreSQL infers when sqlx prepares the statement. `postgres/subscription.rs`
   holds `Multiplexed`, the statement that runs one compiled statement for many parameter
   lists, and `Subscriptions`, the poller that groups subscriptions by role and SQL text.
 - `crates/rusuna-server/src/graphql/`: `Builder` and `Parts`, the async-graphql 7 dynamic
-  schema of one role, the root resolvers (query, mutation and subscription), hand-written
-  fields and the transaction extension. `graphql/remote.rs` holds `RemoteSchema`: the SDL or
+  schema of one role, `role_schemas`, the root resolvers (query, mutation and subscription),
+  hand-written fields, `Options` and the transaction extension. `execution_error` gives
+  database errors their fixed messages; details go to `extensions.internal` only for
+  `admin` or with `Options::expose_internal_errors`. A mutation commits before the requests
+  of table-to-REST fields, which only its last root field may select. `graphql/remote.rs` holds `RemoteSchema`: the SDL or
   introspection import, the type and root field prefixes, the role list and the resolver
   that forwards a remote root field, rendered with the same `Document` as rusuna root
   fields from its own `Catalog` of argument types and child types. `graphql/rest_source.rs` and
@@ -53,8 +69,8 @@ Release; don't push release tags by hand.
   `graphql/soap_source.rs` and `graphql/soap_source/` hold `SoapSource`: the request XML, headers,
   MTOM responses and the projection of XML into JSON by the SDL output types.
   `src/graphql/rest.rs` and `src/graphql/soap.rs` of the root crate read the directives.
-- `crates/rusuna-server/src/routes/`: the axum 0.8 routes `graphql` (`POST`) and `graphql_ws`
-  (WebSocket, `graphql-transport-ws`), `routes/rest.rs` with `rest`, the REST endpoints
+- `crates/rusuna-server/src/routes/`: the axum 0.8 routes `graphql` (`POST`), `graphql_ws`
+  and `graphql_ws_with` (WebSocket, `graphql-transport-ws`, `WsOptions`), `graphql_and_ws`, `routes/rest.rs` with `rest`, the REST endpoints
   (validated per role in introspection-only mode when they are built), and the example
   `blog`, which also serves a REST endpoint and runs an event worker.
 - `crates/rusuna-server/src/events/`: event triggers, cron triggers and scheduled events, all in
@@ -85,7 +101,8 @@ Release; don't push release tags by hand.
 - `tests/common/mod.rs`: SDL schema loading and reference selections. Tests compare the
   parsed fixtures with those values; `bench/` compiles the fixture text.
 - `bench/`: a crate outside the workspace that measures the statements on the full data
-  set (`make bench`).
+  set (`make bench`) and, in `src/bin/compile.rs`, loading and compiling a synthetic schema
+  of 500 tables (`make bench-compile`).
 - `tools/with-postgres.sh`: runs a command with a throwaway PostgreSQL cluster and
   `RUSUNA_POSTGRES` set. The cluster preloads `pg_stat_statements`, which the subscription
   tests use to count statements.
@@ -226,7 +243,7 @@ no untested version and no timeout.
   `resolve`.
 - `appendCondition` and `addPermission` use `appendCondition_exact` and
   `addPermission_condition`: all three mutations are refuted, including returning the
-  original scan without its condition. The table is in README.md. Audit-only default
+  original scan without its condition. The table is in docs/proofs.md. Audit-only default
   instances supply constant failing scans and errors to the mutator.
 - `resolveExpressions`, `resolveFilter`, `resolveOrder`, `resolveScan`,
   `resolveNodes`, `resolveSelection` and `runSelection` use the Boolean acceptance
@@ -246,7 +263,7 @@ A function added to the block gets a theorem and an `#assay` line in the same ch
 an entry below. `maxDepth`, `maxFields`, `maxFilterDepth`, `maxInValues` and `rowAlias` are constants
 and are not audited.
 
-Five groups, targeting eighteen functions, stay outside the audit. `make survey` prints their tables with hand-written
+Five groups, targeting nineteen functions, stay outside the audit. `make survey` prints their tables with hand-written
 generators shared in `audit/Audit/Generators.lean`. These choose names from a small
 vocabulary so the sampled schemas and selections exercise successful resolution.
 The pinned leanassay revision also supports size-bounded generators for recursive types. The library builds eight
@@ -257,11 +274,11 @@ completed groups can be reused independently.
 | Group | Functions | Mutations | Killed | Holes | Equivalent on sampled inputs | Untested | Timed out | Stillborn |
 |---|---|---|---|---|---|---|---|---|
 | SQL emission | 8 | 180 | 26 | 101 | 2 | 0 | 0 | 51 |
-| Selection resolution | 2 | 139 | 40 | 13 | 30 | 0 | 0 | 56 |
-| Permission resolution | 3 | 2 | 0 | 1 | 1 | 0 | 0 | 0 |
-| Write emission | 2 | 87 | 0 | 73 | 10 | 0 | 0 | 4 |
+| Selection resolution | 2 | 139 | 34 | 16 | 33 | 0 | 0 | 56 |
+| Permission resolution | 3 | 2 | 1 | 0 | 1 | 0 | 0 | 0 |
+| Write emission | 3 | 92 | 22 | 57 | 10 | 0 | 0 | 3 |
 | Write resolution | 3 | 57 | 1 | 20 | 32 | 0 | 0 | 4 |
-| Total | 18 | 465 | 67 | 208 | 75 | 0 | 0 | 115 |
+| Total | 19 | 470 | 84 | 194 | 78 | 0 | 0 | 114 |
 
 - The SQL emission group is `paramToks`, `expressionToks`, `expressionsToks`,
   `scanToks`, `joinToks`, `joinsToks`, `emit` and `compile`. Parameter preservation,
@@ -270,23 +287,24 @@ completed groups can be reused independently.
 - The selection group is `resolveExpression` and `resolveNode`. Success equivalences use `acceptsSelection` and
   its traversal helpers alongside the value and declaration theorems.
   `resolveExpression` has two holes (the `_and` and `_or` size checks) and `resolveNode`
-  eleven (the conjunctions of the argument checks and the choice between `nodes` and a group):
+  fourteen (the choice between `nodes` and a group, and the relationship branch):
   they change errors or node constructors without changing success or parameters on the
   sampled inputs. These require output properties beyond success equivalence. No
   mutation timed out.
   Rejection and differential tests exercise the input rules and emitted statements.
-- `guardQuery`, `resolve` and `run` use `resolve_values` and `run_params`. The changed
-  role comparison in `resolve` changes acceptance while preserving successful
-  outputs' parameters.
-- The write emission group is `writeBodyToks` and `emitWrite` with `emitWrite_slots`,
-  which fixes placeholder numbering only. No write statement corresponds to
-  `compile_params`, so its 73 holes change SQL text or drop and reorder parameters; the
-  committed SQL fixtures, the Hasura comparison and the concurrent-transaction tests
-  pin both. The
+- `guardQuery`, `resolve` and `run` use `guardQuery_accepts`, `resolve_accepts`,
+  `run_accepts`, `resolve_values` and `run_params`. The changed role comparison in `resolve`
+  is refuted by `resolve_accepts`; the other mutation equals the original on every sampled
+  input.
+- The write emission group is `insertToks`, `writeBodyToks` and `emitWrite` with
+  `insertToks_values`, `writeBodyToks_values`, `emitWrite_params` and `emitWrite_slots`,
+  which fix the bound values, their order and the placeholder numbering. Its 57 holes change
+  SQL text and keep the parameters; the committed SQL fixtures, the Hasura comparison and the
+  concurrent-transaction tests pin the text. The
   `WritePlan` generator mixes primary-key lists with returning relationships that
   read the modified table again.
 - The write resolution group is `resolveWriteRaw`, `resolveWrite` and `runWrite` with
-  `resolveWrite_secure` and `runWrite_accepts`. Its 20 holes in `resolveWriteRaw` and
+  `resolveWrite_secure`, `runWrite_accepts` and `runWrite_params`. Its 20 holes in `resolveWriteRaw` and
   `resolveWrite` change which inputs are accepted, including a constant error; the
   statements constrain successful plans, not write acceptance.
 
@@ -314,8 +332,8 @@ aggregate selection contexts; their uses are covered by the resolution survey an
 rejection tests. Value traversal, erasure and declared-reference helpers state and
 support the preservation theorems; they are not independent acceptance checks.
 
-The reported properties are fourteen independent properties, stated by twenty-five boundary
-theorems; thirty-six boundary conditions restated next to the implementation; and zero variable-free
+The reported properties are fifteen independent properties, stated by twenty-seven boundary
+theorems; thirty-eight boundary conditions restated next to the implementation; and zero variable-free
 checks. `PROOFS.md` lists every counted statement verbatim, along with the existential
 acceptance form and the nine supporting lemmas invoked directly by `#assay`. Intermediate
 value, declaration and permission traversal lemmas support those properties and are not
@@ -329,11 +347,14 @@ counted boundary statements; the traversal lemmas and existential success form
 support those same conditions. These eight Boolean functions are specifications
 outside the compiler call graph; the audit mutates their resolvers against them.
 
-The role-aware acceptance equivalence for `resolve` and `run` is pending. The
-missing lemma characterizes `guardQuery` followed by `queryPermitted` from the raw
-selection, including session binding and syntactic dependencies between permissions.
-Individual role conditions can resolve while a relationship inside one condition
-fails to contain its target's role condition. PROOFS.md describes this boundary.
+`resolve_accepts` and `run_accepts` characterize the role-aware acceptance: the raw plan of
+the visible schema resolves and `queryAuthorized` holds for it. For a role other than
+`admin`, `queryAuthorized` asks of every raw scan that its source is declared, that its role
+condition binds and resolves, and that the scans inside that condition carry the role
+conditions of their targets, and of every raw column reference that the role sees it.
+`guardQuery_accepts`, `guardQuery_valid` and the `_accepts`, `_reads` and `_limits` lemmas of
+the guards support them. `yields`, `scanAuthorized`, `queryAuthorized` and the `*Columns`
+functions are specifications outside the compiler call graph.
 `documentValues` is a parameter-order specification using raw resolution. Error
 variants and SQL text require properties beyond success equivalence.
 
@@ -409,15 +430,18 @@ scans with the existing `scanPermitted` and `columnPermitted` functions. Source 
 for the post-operation snapshot happens during SQL emission; its database semantics
 are covered by differential tests rather than the scan-condition theorem.
 
-The write survey targets `writeBodyToks`, `emitWrite`, `resolveWriteRaw`, `resolveWrite`
-and `runWrite`. `emitWrite_slots` specializes placeholder numbering; `resolveWrite_secure`
-checks the final authorization validators; `runWrite_accepts` compares success with
-resolution. These are supporting statements rather than independent acceptance or SQL
-semantics theorems.
+The write survey targets `insertToks`, `writeBodyToks`, `emitWrite`, `resolveWriteRaw`,
+`resolveWrite` and `runWrite`. `emitWrite_params` and `runWrite_params` state that the
+parameters are `writeValues` of the plan. `writeValues` and the `*Values` functions it calls
+are specifications outside the compiler call graph; the `_values` lemmas support them.
+`emitWrite_slots` specializes placeholder numbering; `resolveWrite_secure` checks the final
+authorization validators; `runWrite_accepts` compares success with resolution. The last
+three are supporting statements rather than independent acceptance or SQL semantics
+theorems.
 
 The helper functions outside strict auditing are grouped by their use:
 
-- `sourceLex`, `tokenCommas`, `writeCheckToks`, `assignmentToks`, `conflictToks`,
+- `sourceLex`, `tokenCommas`, `valueToks`, `writeCheckToks`, `assignmentToks`, `conflictToks`,
   `conflictCheckToks`, `snapshotJoinLex`, `returningToks` and `writeOutputToks` lower
   statements. The emission survey and committed SQL and database-result fixtures cover their uses.
 - `snapshotPredicate`, `snapshotPredicates`, `snapshotScan`, `snapshotNode` and
@@ -492,6 +516,9 @@ are also tested in autocommit mode without a caller rollback.
 - `crates/rusuna-http-tests/tests/views.rs` reads a view and a materialized view
   (`tests/fixtures/views.sql`, `views.graphql`) with relationships, permissions and
   aggregates, and checks that read-only types have no mutations.
+- `crates/rusuna-http-tests/tests/options.rs` checks `Options`, `WsOptions`, the visibility of
+  error details, the commit before table-to-REST requests, the fan-out limit and null
+  arguments of remote fields.
 - `crates/rusuna-http-tests/tests/subscriptions.rs` subscribes over WebSocket with
   `tokio-tungstenite`, waits on the counters of `Subscriptions::stats()` instead of on
   time, and compares them with the `calls` of `pg_stat_statements` in the test database.

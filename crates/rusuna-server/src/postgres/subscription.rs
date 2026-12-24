@@ -361,9 +361,21 @@ pub struct Subscriptions {
 }
 
 impl Subscriptions {
+    /// Creates the engine.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the batch size is zero; [`Subscriptions::try_new`] returns the error.
     pub fn new(pool: PgPool, options: SubscriptionOptions) -> Self {
-        assert!(options.batch_size > 0, "the batch size must be positive");
-        Self {
+        Self::try_new(pool, options).expect("the batch size must be positive")
+    }
+
+    /// Creates the engine, or returns [`Error::Options`] when the batch size is zero.
+    pub fn try_new(pool: PgPool, options: SubscriptionOptions) -> Result<Self, Error> {
+        if options.batch_size == 0 {
+            return Err(Error::Options("the batch size must be positive".into()));
+        }
+        Ok(Self {
             inner: Arc::new(Inner {
                 pool,
                 options,
@@ -372,7 +384,7 @@ impl Subscriptions {
                 polls: AtomicU64::new(0),
                 statements: AtomicU64::new(0),
             }),
-        }
+        })
     }
 
     pub fn options(&self) -> SubscriptionOptions {

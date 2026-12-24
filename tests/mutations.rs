@@ -453,3 +453,91 @@ fn returning_the_modified_table_joins_the_snapshot_by_primary_key_columns() {
     assert!(!unkeyed_delete.contains(r#""b0""#));
     assert!(unkeyed_delete.contains(r#""s"."ctid" AS "k0""#));
 }
+
+#[test]
+fn tables_without_a_schema_name_or_columns_are_written() {
+    let url = std::env::var("RUSUNA_POSTGRES").expect("run make check");
+    let mut client = Client::connect(&url, NoTls).unwrap();
+    client
+        .batch_execute(
+            "CREATE TEMPORARY TABLE plain_item (id serial PRIMARY KEY, size int NOT NULL DEFAULT 7)",
+        )
+        .unwrap();
+    let mut table = rusuna::Table::new("plain_item", "", "plain_item");
+    let empty = Schema::new(vec![table.clone()], Vec::new()).unwrap();
+    table.columns = ["id", "size"]
+        .into_iter()
+        .map(|name| rusuna::Column {
+            field: name.into(),
+            column: name.into(),
+        })
+        .collect();
+    let schema = Schema::new(vec![table], Vec::new()).unwrap();
+    let admin = Session::new("admin");
+    let affected = [rusuna::Selection::new("affected_rows")];
+    let mut run = |schema: &Schema, input: &rusuna::MutationArguments| {
+        let compiled = schema.compile_mutation(input, &affected, &admin).unwrap();
+        assert!(!compiled.sql.contains(r#""""#), "{}", compiled.sql);
+        let params: Vec<_> = compiled.params.iter().map(Param).collect();
+        let refs: Vec<_> = params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
+        let row = client.query_one(&compiled.sql, &refs).unwrap();
+        (compiled.sql, row.get::<_, Json>(0))
+    };
+    let mut insert = rusuna::MutationArguments::new("plain_item", rusuna::WriteKind::Insert);
+    insert.objects = vec![Vec::new()];
+    let (sql, result) = run(&empty, &insert);
+    assert!(
+        sql.contains(r#"INSERT INTO "plain_item" AS "s" DEFAULT VALUES"#),
+        "{sql}"
+    );
+    assert_eq!(result, json!({"affected_rows": 1}));
+    insert.objects = vec![Vec::new(); 3];
+    assert_eq!(run(&empty, &insert).1, json!({"affected_rows": 3}));
+    assert_eq!(run(&schema, &insert).1, json!({"affected_rows": 3}));
+    let mut update = rusuna::MutationArguments::new("plain_item", rusuna::WriteKind::Update);
+    update.increment = vec![("size".into(), Value::Int(1))];
+    assert_eq!(run(&schema, &update).1, json!({"affected_rows": 7}));
+    let delete = rusuna::MutationArguments::new("plain_item", rusuna::WriteKind::Delete);
+    assert_eq!(run(&schema, &delete).1, json!({"affected_rows": 7}));
+}
+
+#[test]
+fn writable_tables_reject_repeated_columns_and_presets() {
+    let sdl = |options: &str, extra: &str| {
+        format!(
+            r#"type t @table(name: "t"{options}) {extra} {{ id: Int! a: Int @column(name: "x") b: Int @column(name: "x") }} type Query {{ t: [t!]! @list }}"#
+        )
+    };
+    assert_eq!(
+        Schema::from_sdl(&sdl("", "")).unwrap_err(),
+        rusuna::Error::DuplicateColumn {
+            table: "t".into(),
+            column: "x".into()
+        }
+    );
+    Schema::from_sdl(&sdl(", read_only: true", "")).unwrap();
+    let mut table = rusuna::Table::new("t", "public", "t");
+    table.columns = vec![rusuna::Column {
+        field: "id".into(),
+        column: "id".into(),
+    }];
+    let permission = rusuna::WritePermission {
+        role: "user".into(),
+        kind: rusuna::WriteKind::Insert,
+        columns: Vec::new(),
+        filter: rusuna::Filter::And(Vec::new()),
+        check: rusuna::Filter::And(Vec::new()),
+        presets: vec![
+            ("id".into(), rusuna::Operand::Literal(Value::Int(1))),
+            ("id".into(), rusuna::Operand::Literal(Value::Int(2))),
+        ],
+    };
+    table.write_permissions = vec![permission];
+    assert_eq!(
+        Schema::new(vec![table], Vec::new()).unwrap_err(),
+        rusuna::Error::DuplicatePreset {
+            table: "t".into(),
+            field: "id".into()
+        }
+    );
+}

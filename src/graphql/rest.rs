@@ -1363,7 +1363,7 @@ pub(super) fn definitions(
 
 pub(super) fn permissions(
     catalog: &mut RestCatalog,
-    document: &DocumentSchema,
+    document: &mut DocumentSchema,
     objects: &BTreeMap<String, Positioned<TypeDefinition>>,
 ) -> Result<(), Error> {
     for name in catalog.objects.keys() {
@@ -1379,10 +1379,10 @@ pub(super) fn permissions(
                     "permission roles must be distinct and cannot be admin",
                 ));
             }
-            if d.get_argument("where").is_some() || d.get_argument("allow_aggregations").is_some() {
+            if d.get_argument("allow_aggregations").is_some() {
                 return Err(error(
                     directive.pos,
-                    "REST permissions use filter, columns and limit",
+                    "REST permissions use where, columns and limit",
                 ));
             }
             let columns = strings(d, "columns")?;
@@ -1398,11 +1398,21 @@ pub(super) fn permissions(
                     "permission columns must be distinct REST field names",
                 ));
             }
-            let value = d
-                .get_argument("filter")
-                .ok_or_else(|| error(directive.pos, "@permission requires filter"))?;
-            let (filter, _) =
+            let value = match (d.get_argument("where"), d.get_argument("filter")) {
+                (Some(value), None) | (None, Some(value)) => value,
+                (Some(_), Some(_)) => {
+                    return Err(error(
+                        directive.pos,
+                        "@permission takes where or its alias filter, not both",
+                    ));
+                }
+                (None, None) => return Err(error(directive.pos, "@permission requires where")),
+            };
+            let (filter, types) =
                 query::permission_filter(document, name, &value.node, value.pos, true)?;
+            document
+                .session_types
+                .extend(types.into_iter().map(|(name, ty)| (role.clone(), name, ty)));
             catalog.permissions.entry(name.clone()).or_default().insert(
                 role,
                 RestPermission {
@@ -1411,6 +1421,22 @@ pub(super) fn permissions(
                     limit: schema::permission_limit(d)?,
                 },
             );
+        }
+    }
+    for (owner, columns) in &catalog.objects {
+        if catalog.permissions.contains_key(owner) {
+            continue;
+        }
+        for (field, column) in columns {
+            let target = named(&column.ty);
+            if catalog.permissions.contains_key(target) {
+                return Err(error(
+                    objects[owner].pos,
+                    format!(
+                        "{owner}.{field} embeds {target}, whose @permission applies only where @rest or @soap returns it; declare @permission on {owner}"
+                    ),
+                ));
+            }
         }
     }
     Ok(())
@@ -1444,7 +1470,8 @@ pub(super) fn restrict(document: &mut DocumentSchema, catalog: &RestCatalog, rol
             if !catalog.filter_types.contains(name) {
                 break;
             }
-            let fields = document.types.get_mut(&format!("{name}{suffix}"));
+            let type_name = format!("{name}{suffix}");
+            let fields = document.types.get_mut(&type_name);
             let visible = |field: &str| {
                 catalog
                     .permission(name, role)
@@ -1460,9 +1487,14 @@ pub(super) fn restrict(document: &mut DocumentSchema, catalog: &RestCatalog, rol
                                 .get(field)
                                 .is_none_or(|column| !denied.contains(named(&column.ty))))
                 }),
-                Some(TypeKind::Object(object)) => object
-                    .fields
-                    .retain(|field| visible(field.node.name.node.as_str())),
+                Some(TypeKind::Object(object)) => {
+                    object
+                        .fields
+                        .retain(|field| visible(field.node.name.node.as_str()));
+                    if object.fields.is_empty() {
+                        document.types.remove(&type_name);
+                    }
+                }
                 _ => {}
             }
         }

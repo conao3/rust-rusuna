@@ -783,11 +783,28 @@ pub(super) fn permission_filter(
             {
                 return Err(error(pos, "invalid X-Hasura session variable name"));
             }
-            return Ok(crate::Operand::Session(name.to_ascii_lowercase()));
+            let name = name.to_ascii_lowercase();
+            types.push((name.clone(), ty.to_string()));
+            return Ok(crate::Operand::Session(name));
         }
         scalar(value, ty, pos).map(crate::Operand::Literal)
     })?;
     Ok((filter, types))
+}
+
+fn session_value<'a>(session: &'a crate::Session, name: &str) -> Result<Option<&'a Value>, String> {
+    if !hasura_session_name(name) {
+        return Ok(session.variables.get(name));
+    }
+    let mut matches = session
+        .variables
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+    let value = matches.next().map(|(_, value)| value);
+    if matches.next().is_some() {
+        return Err(format!("ambiguous session variable {name}"));
+    }
+    Ok(value)
 }
 
 pub(super) fn check_session(
@@ -798,7 +815,9 @@ pub(super) fn check_session(
         if role != &session.role {
             continue;
         }
-        let Some(value) = session.variables.get(name) else {
+        let Some(value) =
+            session_value(session, name).map_err(|message| error(Pos::default(), message))?
+        else {
             continue;
         };
         let value = match value {

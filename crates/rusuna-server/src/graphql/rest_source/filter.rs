@@ -25,6 +25,12 @@ impl<'a> Plan<'a> {
         let target = named(&field.output);
         let catalog = shared.schema.rest_catalog();
         let permission = catalog.permission(target, &session.role);
+        if permission.is_some() {
+            shared
+                .schema
+                .check_session(session)
+                .map_err(|error| invalid(error.to_string()))?;
+        }
         let predicate =
             permission
                 .map(|permission| {
