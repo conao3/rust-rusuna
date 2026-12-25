@@ -352,6 +352,63 @@ async fn a_query_snapshot_reads_all_root_fields_from_one_read_only_transaction()
 }
 
 #[tokio::test]
+async fn a_database_error_in_a_query_snapshot_fails_the_later_root_fields() {
+    let pool = database("http_options_snapshot_error", &[]).await;
+    let sdl = r#"
+        type Query { ratios: [ratio!] @list }
+        type ratio @native_query(sql: "SELECT 6 / {{divisor}} AS value", arguments: {divisor: "Int!"}) { value: Int! }
+    "#;
+    let schema = Arc::new(rusuna::Schema::from_sdl(sdl).unwrap());
+    let query = "{ first: ratios(divisor: 3) { value } second: ratios(divisor: 0) { value } third: ratios(divisor: 2) { value } }";
+    for (snapshot, third, errors) in [
+        (
+            true,
+            Json::Null,
+            vec![("data-exception", "22012"), ("unexpected", "25P02")],
+        ),
+        (
+            false,
+            json!([{"value": 3}]),
+            vec![("data-exception", "22012")],
+        ),
+    ] {
+        let mut options = Options::default();
+        options.query_snapshot = snapshot;
+        let admin = role_schemas(&schema, ["admin"], |builder| {
+            Ok(builder
+                .options(options.clone())
+                .build()?
+                .schema()
+                .data(pool.clone()))
+        })
+        .unwrap()
+        .remove("admin")
+        .unwrap();
+        let response = run(&admin, "admin", query).await;
+        let data = &response["data"];
+        assert_eq!(data["first"], json!([{"value": 2}]), "{response}");
+        assert_eq!(data["second"], Json::Null, "{response}");
+        assert_eq!(data["third"], third, "{response}");
+        let actual: Vec<_> = response["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|error| {
+                (
+                    error["extensions"]["code"].as_str().unwrap(),
+                    error["extensions"]["internal"]["sqlstate"]
+                        .as_str()
+                        .unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(actual, errors, "{response}");
+        let response = run(&admin, "admin", "{ ratios(divisor: 1) { value } }").await;
+        assert_eq!(response, json!({"data": {"ratios": [{"value": 6}]}}));
+    }
+}
+
+#[tokio::test]
 async fn table_to_rest_requests_of_a_mutation_follow_the_commit() {
     let pool = items("http_options_commit").await;
     let labels = labels(&pool).await;

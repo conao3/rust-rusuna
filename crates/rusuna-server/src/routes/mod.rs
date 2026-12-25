@@ -33,6 +33,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
+const MIN_REVALIDATE_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_CLOSE_REASON_BYTES: usize = 123;
 const WEBSOCKET_PROTOCOL: &str = "graphql-transport-ws";
 
@@ -56,6 +57,7 @@ impl WsOptions {
     }
 
     /// Checks the session of each connection again every `interval`.
+    /// An interval below 10 milliseconds, including zero, counts as 10 milliseconds.
     ///
     /// The function receives the head of the upgrade request and the connection's session.
     /// An error closes the connection with code 4403 and the error as the reason: return
@@ -66,7 +68,7 @@ impl WsOptions {
         Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
         self.revalidate = Some((
-            interval,
+            interval.max(MIN_REVALIDATE_INTERVAL),
             Arc::new(move |parts, session| Box::pin(check(parts, session))),
         ));
         self
@@ -325,4 +327,22 @@ async fn serve<F, Fut>(
             reason: reason.into(),
         })))
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_revalidation_interval_has_a_lower_bound() {
+        for (interval, expected) in [
+            (Duration::ZERO, MIN_REVALIDATE_INTERVAL),
+            (Duration::from_nanos(1), MIN_REVALIDATE_INTERVAL),
+            (MIN_REVALIDATE_INTERVAL, MIN_REVALIDATE_INTERVAL),
+            (Duration::from_secs(60), Duration::from_secs(60)),
+        ] {
+            let options = WsOptions::default().revalidate(interval, |_, _| async { Ok(()) });
+            assert_eq!(options.revalidate.unwrap().0, expected, "{interval:?}");
+        }
+    }
 }

@@ -167,8 +167,9 @@ pub struct Options {
     /// relationships use the settings of the pool's connections.
     pub statement_timeout: Option<Duration>,
     /// Runs the SQL root fields of a query one after another in one `REPEATABLE READ`,
-    /// `READ ONLY` transaction, so that they read the same snapshot. Without it the root
-    /// fields run concurrently on connections of their own.
+    /// `READ ONLY` transaction, so that they read the same snapshot. A database error in
+    /// one root field aborts the transaction, so the SQL root fields after it fail as well.
+    /// Without this option the root fields run concurrently on connections of their own.
     pub query_snapshot: bool,
 }
 

@@ -30,7 +30,8 @@ change the public API.
 - `graphql::Options`: limits of root fields, statement time and introspection, and one
   snapshot for the root fields of a query.
 - `graphql::role_schemas`, `routes::graphql_and_ws`, `routes::graphql_ws_with` and
-  `routes::WsOptions`, with a limit of subscriptions and a repeated session check.
+  `routes::WsOptions`, with a limit of subscriptions and a repeated session check
+  at an interval of at least 10 milliseconds.
 - REST and SOAP permissions take `where` and `$name`; `filter` and `X-Hasura-*` are aliases.
   Session values are checked against the type of the compared field.
 - `events::cleanup_failed`, `postgres::Subscriptions::try_new` and `Schema::check_session`.

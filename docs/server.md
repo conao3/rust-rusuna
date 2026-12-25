@@ -172,7 +172,7 @@ let schemas = rusuna_server::graphql::role_schemas(&schema, schema.roles(), |bui
 | `disable_introspection` | `false` | Turns introspection queries off for the role. |
 | `max_root_fields` | none | Rejects an operation that selects more root fields with `validation-failed`, before any of them runs. Fields in fragments count. |
 | `statement_timeout` | none | Sets PostgreSQL's `statement_timeout` for each SQL root field of a query or mutation. A query root field then runs in a transaction of its own. |
-| `query_snapshot` | `false` | Runs the SQL root fields of a query one after another in one `REPEATABLE READ`, `READ ONLY` transaction, so they read the same snapshot. Without it they run concurrently on connections of their own. |
+| `query_snapshot` | `false` | Runs the SQL root fields of a query one after another in one `REPEATABLE READ`, `READ ONLY` transaction, so they read the same snapshot. A database error in one root field aborts the transaction, so the SQL root fields after it fail as well, with the code `unexpected`. Without it they run concurrently on connections of their own. |
 
 Subscriptions and the statements of REST-to-table relationships use the settings of the
 pool's connections; set their `statement_timeout` with `PgConnectOptions::options`.
@@ -232,7 +232,8 @@ let options = rusuna_server::routes::WsOptions::default()
 
 `max_subscriptions` bounds the subscriptions a connection holds at a time; another one
 fails with the code `limit-exceeded`. `revalidate` checks the session every interval and
-closes the connection with code 4403 when the check returns an error. The check receives
+closes the connection with code 4403 when the check returns an error. An interval below 10
+milliseconds, including zero, counts as 10 milliseconds. The check receives
 the head of the upgrade request and the session, so put what it needs, such as the
 expiration of a token, into the session or look it up by the session's variables.
 
