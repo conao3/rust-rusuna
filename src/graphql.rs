@@ -146,13 +146,7 @@ impl Schema {
         use crate::compiler::model;
 
         let document = self.document()?;
-        let role = schema::for_role(
-            document,
-            &self.model,
-            &self.writes,
-            &self.rest,
-            &session.role,
-        );
+        let role = self.role_document(&session.role)?;
         let mut selections = query::parse(&role, &self.rest, query, variables, None, Some(parent))?;
         let [selection] = selections.as_mut_slice() else {
             return Err(error(Pos::default(), "expected one REST relationship"));

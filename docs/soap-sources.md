@@ -65,7 +65,7 @@ Use `filter: true` on lists of response objects to add `where`, `order_by`, `lim
 
 SOAP response objects can use `@relation` to read tables and `@remote_relation` to call a remote GraphQL schema. Both SOAP and REST response objects can carry nested `@soap` and `@rest` fields. Use the parent field's GraphQL name in templates and relationship keys. A table field can call SOAP using the scalar columns its role can select, including under aggregate `nodes` and the `returning` of a mutation's last root field.
 
-Set `subscribe: true` on a SOAP query root to poll at `SoapSource::poll_interval` (default 1 second). Subscriptions using the same source with matching URLs, HTTP headers, rendered SOAP headers, and XML bodies share a poll. Each subscriber receives changes to its selected, filtered, and permitted result. A subscription that selects a table relationship or a field on a table fails at startup.
+Set `subscribe: true` on a SOAP query root to poll at `SoapSource::poll_interval` (default 1 second, at least 10 milliseconds). Subscriptions using the same source with matching URLs, HTTP headers, rendered SOAP headers, and XML bodies share a poll. Each subscriber receives changes to its selected, filtered, and permitted result. A subscription that selects a table relationship or a field on a table fails at startup.
 
 ## SOAP headers and authentication
 

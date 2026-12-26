@@ -39,6 +39,8 @@ change the public API.
 
 ### Fixed
 
+- `SubscriptionOptions::interval`, `RestSource::poll_interval` and `SoapSource::poll_interval`
+  below 10 milliseconds, including zero, count as 10 milliseconds. Zero polled without a pause.
 - Mutations on a table with an empty schema name emit an unqualified table name, and an
   insert into a table without mapped columns emits `DEFAULT VALUES`.
 - The expanded SDL of a role has no empty REST aggregate types.

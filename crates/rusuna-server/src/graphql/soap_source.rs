@@ -185,6 +185,8 @@ impl SoapSource {
         self
     }
 
+    /// Polls the source of a subscription every `interval`. Defaults to one second.
+    /// An interval below 10 milliseconds, including zero, counts as 10 milliseconds.
     pub fn poll_interval(mut self, interval: Duration) -> Self {
         self.transport = self.transport.poll_interval(interval);
         self

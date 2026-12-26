@@ -34,6 +34,7 @@ pub(super) use subscription::field as subscription_field;
 pub(super) use table::prepare as prepare_table;
 
 const DEFAULT_MAX_FAN_OUT: usize = 100;
+const MIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -204,8 +205,10 @@ impl RestSource {
         self
     }
 
+    /// Polls the source of a subscription every `interval`. Defaults to one second.
+    /// An interval below 10 milliseconds, including zero, counts as 10 milliseconds.
     pub fn poll_interval(mut self, interval: Duration) -> Self {
-        self.poll_interval = interval;
+        self.poll_interval = interval.max(MIN_POLL_INTERVAL);
         self
     }
 
@@ -1876,6 +1879,25 @@ fn remote_nulls(
                 );
             }
             state.null_at(format!("{path}.{index}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_polling_interval_has_a_lower_bound() {
+        for (interval, expected) in [
+            (Duration::ZERO, MIN_POLL_INTERVAL),
+            (Duration::from_millis(9), MIN_POLL_INTERVAL),
+            (Duration::from_millis(11), Duration::from_millis(11)),
+        ] {
+            let source = RestSource::new("source", "http://localhost")
+                .unwrap()
+                .poll_interval(interval);
+            assert_eq!(source.poll_interval, expected, "{interval:?}");
         }
     }
 }

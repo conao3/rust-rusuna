@@ -259,10 +259,13 @@ fn datetime_text(value: NaiveDateTime, offset: &str) -> Option<String> {
     ))
 }
 
+const MIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 /// Settings of [`Subscriptions`].
 #[derive(Debug, Clone, Copy)]
 pub struct SubscriptionOptions {
     /// The time between two runs of a group's statement. Defaults to one second.
+    /// An interval below 10 milliseconds, including zero, counts as 10 milliseconds.
     pub interval: Duration,
     /// The largest number of subscriptions one statement reads. Defaults to 100.
     pub batch_size: usize,
@@ -375,6 +378,10 @@ impl Subscriptions {
         if options.batch_size == 0 {
             return Err(Error::Options("the batch size must be positive".into()));
         }
+        let options = SubscriptionOptions {
+            interval: options.interval.max(MIN_POLL_INTERVAL),
+            ..options
+        };
         Ok(Self {
             inner: Arc::new(Inner {
                 pool,
@@ -387,6 +394,7 @@ impl Subscriptions {
         })
     }
 
+    /// The settings in use, with [`SubscriptionOptions::interval`] raised to its lower bound.
     pub fn options(&self) -> SubscriptionOptions {
         self.inner.options
     }
@@ -639,6 +647,23 @@ mod tests {
     fn replaced(sql: &str, n: usize) -> Result<String, Error> {
         let replacements: Vec<String> = (0..n).map(|i| format!("<{i}>")).collect();
         replace_placeholders(sql, &replacements)
+    }
+
+    #[tokio::test]
+    async fn the_polling_interval_has_a_lower_bound() {
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        for (interval, expected) in [
+            (Duration::ZERO, MIN_POLL_INTERVAL),
+            (Duration::from_millis(9), MIN_POLL_INTERVAL),
+            (Duration::from_millis(11), Duration::from_millis(11)),
+        ] {
+            let options = SubscriptionOptions {
+                interval,
+                ..Default::default()
+            };
+            let subscriptions = Subscriptions::try_new(pool.clone(), options).unwrap();
+            assert_eq!(subscriptions.options().interval, expected, "{interval:?}");
+        }
     }
 
     #[test]

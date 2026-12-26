@@ -26,6 +26,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
+      - uses: actions/cache/restore@v6.1.0
+        id: leanfran
+        with:
+          path: ${{ runner.temp }}/leanfran
+          key: leanfran-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+      - if: steps.leanfran.outputs.cache-hit == 'true'
+        run: tools/ci-leanfran-cache.sh restore "$RUNNER_TEMP/leanfran"
+      - if: steps.leanfran.outputs.cache-hit != 'true'
+        run: tools/ci-leanfran-cache.sh save "$RUNNER_TEMP/leanfran"
+      - if: steps.leanfran.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/leanfran
+          key: ${{ steps.leanfran.outputs.cache-primary-key }}
       - run: nix develop --command make audit
 
   dependencies:
@@ -35,4 +49,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
-      - run: nix develop --command make deny
+      - run: nix develop .#deny --command make deny

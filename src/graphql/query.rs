@@ -90,7 +90,7 @@ fn coerce_input(
             let C::Object(values) = value else {
                 return Err(error(pos, format!("expected {ty} object")));
             };
-            let mut out = values.clone();
+            let mut out = async_graphql_value::indexmap::IndexMap::with_capacity(values.len());
             for (key, value) in values {
                 let field = object
                     .fields

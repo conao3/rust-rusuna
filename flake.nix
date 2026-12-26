@@ -55,12 +55,19 @@
               pkgs.cargo-deny
               lean
               pkgs.gnumake
-              pkgs.postgresql_17
+              (pkgs.lib.getBin pkgs.postgresql_17)
               leanfran
               cargo-leanfran
               inputs.leankeel.packages.${system}.default
             ];
             LEANFRAN_CLI = "${leanfran}/bin/leanfran";
+          };
+          devShells.deny = pkgs.mkShellNoCC {
+            packages = [
+              pkgs.cargo
+              pkgs.cargo-deny
+              pkgs.gnumake
+            ];
           };
           packages.default = pkgs.rustPlatform.buildRustPackage {
             pname = "rusuna";

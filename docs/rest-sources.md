@@ -257,7 +257,7 @@ subscription {
 ```
 
 The subscription sends the initial result and polls at `RestSource::poll_interval`
-(default 1 second). Subscriptions on the same source with matching URLs, headers,
+(default 1 second, at least 10 milliseconds). Subscriptions on the same source with matching URLs, headers,
 and arguments share the GET request. Each subscriber receives changes to its
 selected result after filtering and permissions. REST-to-REST fields and
 `@remote_relation` fields resolve on every poll. Selecting a REST-to-table

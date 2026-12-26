@@ -5,6 +5,7 @@ use rusuna::{Schema, Session, Value};
 use serde_json::{Value as Json, json};
 use std::error::Error;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 struct Param<'a>(&'a Value);
@@ -322,6 +323,11 @@ fn run_after_concurrent_update(
     let mut first = Client::connect(&url, NoTls).unwrap();
     first.batch_execute(setup).unwrap();
     first.batch_execute(&format!("BEGIN; {pending}")).unwrap();
+    let first_pid: i32 = first
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut observer = Client::connect(&url, NoTls).unwrap();
     let schema = Schema::from_sdl(sdl).unwrap();
     let fields = schema
         .compile(mutation, &json!({}), None, &Session::new("admin"))
@@ -335,7 +341,21 @@ fn run_after_concurrent_update(
         let row = client.query_one(&compiled.sql, &refs).unwrap();
         row.get::<_, Json>(0)
     });
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !observer
+        .query_one(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))",
+            &[&first_pid],
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no session waits for the first transaction"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     first.batch_execute("COMMIT").unwrap();
     (sql, second.join().unwrap())
 }

@@ -31,7 +31,7 @@ subscription its result when it differs from the last result sent to it (JSON
 equality). Subscribing runs the group's statement for the new subscription alone: its
 result is the first result, sent at once, and an invalid value or a failing statement
 fails that subscription without joining the group. The interval counts from the end of a
-run. When the statement of a batch fails, each subscription of the batch runs alone, so a
+run, and one below 10 milliseconds counts as 10 milliseconds. When the statement of a batch fails, each subscription of the batch runs alone, so a
 database error reaches only the subscriptions whose own statement fails; the group keeps
 polling and sends a later success again. A group exists while it has subscriptions:
 `complete`, a closed connection or dropping a `rusuna_server::postgres::Subscription` leaves the group,
