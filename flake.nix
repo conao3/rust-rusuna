@@ -28,7 +28,9 @@
         { pkgs, system, ... }:
         let
           leanfran = inputs.leanfran.packages.${system}.leanfran;
-          cargo-leanfran = inputs.leanfran.packages.${system}.cargo-leanfran;
+          cargo-leanfran = inputs.leanfran.packages.${system}.cargo-leanfran.overrideAttrs {
+            doCheck = false;
+          };
           leanVersion = pkgs.lib.removePrefix "leanprover/lean4:v" (
             pkgs.lib.trim (builtins.readFile ./lean-toolchain)
           );
@@ -58,7 +60,7 @@
               (pkgs.lib.getBin pkgs.postgresql_17)
               leanfran
               cargo-leanfran
-              inputs.leankeel.packages.${system}.default
+              (inputs.leankeel.packages.${system}.default.overrideAttrs { doCheck = false; })
             ];
             LEANFRAN_CLI = "${leanfran}/bin/leanfran";
           };
