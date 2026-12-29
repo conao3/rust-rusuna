@@ -47,9 +47,9 @@ Conditions written a second time, as an equivalence next to the definition:
 | `resolveSelection_accepts`, `runSelection_accepts` | Pre-permission resolution and compilation succeed exactly when the Boolean `acceptsSelection` accepts the schema and selection. |
 | `resolve_accepts`, `run_accepts` | For a role and session, resolution and compilation succeed exactly when the raw plan of the visible schema exists and `queryAuthorized` holds: declared sources, resolvable role conditions, role conditions inside permission relationships, and visible columns. |
 
-[leanassay](https://github.com/conao3/lean-leanassay/tree/da091b2d76c449ecb2894de1e7f9650c5a2edb0f) checks which theorems rule out
-broken implementations: the audit covers forty-two functions, with 266 mutations, 194 killed,
-11 equivalent on the sampled inputs, 61 stillborn, zero holes, zero untested and zero timed out.
+[leanassay](https://github.com/conao3/lean-leanassay/tree/4cae4b77005175b03a18331412d5cf8cf6374286) checks which theorems rule out
+broken implementations: the audit covers forty-two functions, with 263 mutations, 181 killed,
+22 equivalent on the sampled inputs, 60 stillborn, zero holes, zero untested and zero timed out.
 There are fifteen independent properties (twenty-seven principal theorem statements), thirty-eight
 restated conditions and zero variable-free checks. The executable audit checks full
 scan equalities as well as their limit projection. AGENTS.md lists the functions it covers and the ones it doesn't.

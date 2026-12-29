@@ -2,7 +2,7 @@
 
 These statements are copied verbatim from the `model` block in `src/compiler.rs`: all
 sixty-five counted boundary statements (twenty-seven independent property statements and
-thirty-eight restated conditions), together with the existential acceptance form and the nine
+thirty-eight restated conditions), together with the existential acceptance form and the ten
 supporting lemmas invoked directly by `#assay` in `audit/Audit/`. Definitions
 and proof terms in `src/compiler.rs` are authoritative. The properties apply to all Lean schemas,
 sessions and selections. A successful resolution is required where stated. The scope is
@@ -611,7 +611,7 @@ theorem resolveSelection_ok_iff (schema : Schema) (root : Selection) :
     (∃ query, resolveSelection schema root = .ok query) ↔ acceptsSelection schema root = true
 ```
 
-`audit/Audit/Acceptance.lean` also invokes the following nine supporting lemmas directly
+`audit/Audit/Acceptance.lean` also invokes the following ten supporting lemmas directly
 in `#assay` (not counted separately from the sixty-five boundary statements above):
 
 ```lean
@@ -622,6 +622,18 @@ theorem bodySource_values (table : Table) (arguments : List (String × Value)) (
 ```lean
 theorem bodySource_fits (table : Table) (arguments : List (String × Value)) (body : Body) :
     sourceFits table body (bodySource table arguments body) = true
+```
+
+```lean
+theorem resolveSelection_kind (schema : Schema) (root : Selection) :
+    match resolveSelection schema root with
+    | .ok query =>
+      ∃ field, schema.roots.find? (fun f => f.field = root.name) = some field ∧
+        query.kind = match field.kind with
+          | .list => Kind.array
+          | .aggregate => Kind.aggregate
+          | .single => Kind.object
+    | .error _ => True
 ```
 
 ```lean
@@ -761,10 +773,10 @@ has no independent specification.
 ## Mutation audit
 
 The strict audit (`audit/Audit/Compiler.lean`, `Permissions.lean`, `Acceptance.lean` and
-`Writes.lean`) targets forty-two functions: 266 mutations (256 across the thirty-nine
+`Writes.lean`) targets forty-two functions: 263 mutations (253 across the thirty-nine
 read, permission and acceptance functions plus 10 across the three write-permission
-insertion functions), 194 killed (184 plus 10), zero holes, 11 equivalent on sampled
-inputs, zero untested, zero timed out and 61 stillborn.
+insertion functions), 181 killed (171 plus 10), zero holes, 22 equivalent on sampled
+inputs, zero untested, zero timed out and 60 stillborn.
 `make survey` reports the functions outside the strict audit:
 
 | Group | Functions | Mutations | Killed | Holes | Equivalent on sampled inputs | Untested | Timed out | Stillborn |

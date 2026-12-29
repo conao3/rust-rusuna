@@ -6,7 +6,7 @@ instance : Inhabited (Except Error Compiled) := ⟨.error .invalidFilter⟩
 
 #assay resolveOrder using resolveOrder_error resolveOrder_accepts
 #assay resolveScan using resolveScan_accepts
-#assay resolveSelection runSelection using resolveSelection_accepts runSelection_accepts
+#assay resolveSelection runSelection using resolveSelection_accepts runSelection_accepts resolveSelection_kind
 #assay resolveFilter using resolveFilter_accepts resolveSelection_accepts runSelection_accepts resolveSelection_values runSelection_params
 #assay resolveNodes using resolveNodes_accepts resolveSelection_accepts runSelection_accepts resolveSelection_values runSelection_params
 #assay resolveExpressions using resolveExpressions_accepts resolveSelection_accepts runSelection_accepts resolveSelection_values runSelection_params

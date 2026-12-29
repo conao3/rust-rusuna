@@ -1,7 +1,7 @@
 # rusuna development
 
 Rust edition 2024, leanfran, flake-parts and treefmt-nix. Lean and Lake are fixed to
-4.35.0, leanfran to the revision in `flake.nix` and the crates `=0.16.0`. Keep code,
+4.37.1, leanfran to the revision in `flake.lock` and the crates `=0.32.0`. Keep code,
 tests, commit messages and documentation in English. Write code without comments,
 trailing spaces or alignment padding.
 
@@ -205,10 +205,10 @@ fails when no broken version of a function is refuted, when a broken version sat
 every theorem but changes the output (a hole), or when no input satisfies a theorem's
 hypotheses.
 
-The audit covers forty-two functions: 266 broken versions (256 across the thirty-nine
+The audit covers forty-two functions: 263 broken versions (253 across the thirty-nine
 read, permission and acceptance functions plus 10 across the three write-permission
-insertion functions in `Writes.lean`), 194 refuted (184 plus 10), 11 with the same output
-on every input tried, 61 stillborn (fail to typecheck or raise an error when run), no hole,
+insertion functions in `Writes.lean`), 181 refuted (171 plus 10), 22 with the same output
+on every input tried, 60 stillborn (fail to typecheck or raise an error when run), no hole,
 no untested version and no timeout.
 
 - Properties: `quoteChars` and `quoteStringChars` (`unquote_quote`, `unquote_quoteChars`: reading a quoted name
@@ -250,8 +250,8 @@ no untested version and no timeout.
   equalities (`resolveExpressions_accepts`, `resolveFilter_accepts`,
   `resolveOrder_accepts`, `resolveScan_accepts`, `resolveNodes_accepts`,
   `resolveSelection_accepts` and `runSelection_accepts`), together with
-  `resolveSelection_values` and `runSelection_params` on the filter, node and expression
-  resolvers. `resolveOrder_error` also requires every ordering failure to report
+  `resolveSelection_values`, `runSelection_params` and `resolveSelection_kind` on the
+  filter, node and expression resolvers. `resolveOrder_error` also requires every ordering failure to report
   `unknownField` with the table name and the first order field for which `findColumn`
   returns `none`. An audit-only `Inhabited (Except Error Compiled)`
   supplies an error result so the `runSelection` audit checks unconditional rejection.
@@ -335,7 +335,7 @@ support the preservation theorems; they are not independent acceptance checks.
 The reported properties are fifteen independent properties, stated by twenty-seven boundary
 theorems; thirty-eight boundary conditions restated next to the implementation; and zero variable-free
 checks. `PROOFS.md` lists every counted statement verbatim, along with the existential
-acceptance form and the nine supporting lemmas invoked directly by `#assay`. Intermediate
+acceptance form and the ten supporting lemmas invoked directly by `#assay`. Intermediate
 value, declaration and permission traversal lemmas support those properties and are not
 counted again. The permission guarantees are each non-admin scan's role condition and the
 visibility of user columns. `resolve_tables` follows from the scan condition guarantee.

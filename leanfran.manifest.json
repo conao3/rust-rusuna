@@ -3,15 +3,15 @@
   "version": 1,
   "languages": {
     "rust": {
-      "compiler": "8/4.35.0",
+      "compiler": "8/4.37.1",
       "require": [],
       "inputs": "",
       "blocks": [
         {
           "name": "rusuna::compiler::model",
           "source": "src/compiler.rs",
-          "hash": "fdeac0efeaa5b413f046df77ae88f94b07ed15fca4035c68d1ec2de9fd962437",
-          "files": [".leanfran/rust/cache/fdeac0efeaa5b413f046df77ae88f94b07ed15fca4035c68d1ec2de9fd962437.rs"]
+          "hash": "81938de0aeec49a29badcecda6898101d2283c974ed427f05b555d208e1ab107",
+          "files": [".leanfran/rust/cache/81938de0aeec49a29badcecda6898101d2283c974ed427f05b555d208e1ab107.rs"]
         }
       ],
       "files": []

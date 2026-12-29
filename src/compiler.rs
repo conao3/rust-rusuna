@@ -1793,6 +1793,23 @@ leanfran::lean! {
       all_goals simp_all [Except.isOk, Except.toBool, relationMode]
       all_goals grind only [Except.toBool, Option.isSome]
 
+    theorem resolveSelection_kind (schema : Schema) (root : Selection) :
+        match resolveSelection schema root with
+        | .ok query =>
+          ∃ field, schema.roots.find? (fun f => f.field = root.name) = some field ∧
+            query.kind = match field.kind with
+              | .list => Kind.array
+              | .aggregate => Kind.aggregate
+              | .single => Kind.object
+        | .error _ => True := by
+      cases h : resolveSelection schema root with
+      | error _ => trivial
+      | ok query =>
+        simp only [resolveSelection] at h
+        repeat' first | cases h | split at h
+        rename_i field hfield _ table htable _ _ scan hscan _ children hchildren
+        exact ⟨field, hfield, rfl⟩
+
     theorem runSelection_accepts (schema : Schema) (root : Selection) :
         (runSelection schema root).isOk = acceptsSelection schema root := by
       have h := resolveSelection_accepts schema root
